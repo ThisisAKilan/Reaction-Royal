@@ -1,0 +1,163 @@
+"""WebSocket connection registry, rate limiting, and Redis Pub/Sub cross-instance fan-out."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import logging
+import time
+from typing import Any, Dict, Optional, Set
+import uuid
+
+from fastapi import WebSocket
+
+from app.redis.client import redis_manager
+
+logger = logging.getLogger(__name__)
+
+
+def build_ws_event(
+    event_type: str,
+    room_id: str,
+    match_id: str = "",
+    data: Optional[Dict[str, Any]] = None,
+    round_id: Optional[str] = None,
+    player_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Construct a structured, versioned WebSocket event payload."""
+    now = datetime.now(timezone.utc)
+    return {
+        "event_id": str(uuid.uuid4()),
+        "event_version": "1.0",
+        "type": event_type,
+        "room_id": room_id,
+        "match_id": match_id,
+        "round_id": round_id,
+        "player_id": player_id,
+        "server_timestamp": now.isoformat(),
+        "server_epoch_ms": round(now.timestamp() * 1000.0, 2),
+        "data": data or {},
+    }
+
+
+@dataclass(eq=False)
+class ClientConnection:
+    websocket: WebSocket
+    room_id: str
+    role: str  # "host" | "player" | "arena"
+    actor_id: str  # match_player_id or host_session_id or arena_id
+    match_id: str
+    event_timestamps: list[float] = field(default_factory=list)
+
+    def allow_event(self, max_per_second: int = 20) -> bool:
+        now = time.monotonic()
+        cutoff = now - 1.0
+        self.event_timestamps = [t for t in self.event_timestamps if t >= cutoff]
+        if len(self.event_timestamps) >= max_per_second:
+            return False
+        self.event_timestamps.append(now)
+        return True
+
+
+class ConnectionManager:
+    """Tracks local WebSocket connections and bridges rooms via Redis Pub/Sub."""
+
+    def __init__(self) -> None:
+        self._rooms: Dict[str, Set[ClientConnection]] = {}
+        self._lock = asyncio.Lock()
+        self._pubsub_task: Optional[asyncio.Task] = None
+
+    async def start_pubsub_listener(self) -> None:
+        if self._pubsub_task and not self._pubsub_task.done():
+            return
+        if redis_manager.pubsub_client is not None:
+            self._pubsub_task = asyncio.create_task(self._run_pubsub_loop())
+
+    async def _run_pubsub_loop(self) -> None:
+        try:
+            await redis_manager.subscribe_all_rooms(self._deliver_local)
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            logger.warning("Redis pubsub loop exited: %s", exc)
+
+    async def stop_pubsub_listener(self) -> None:
+        if self._pubsub_task:
+            self._pubsub_task.cancel()
+            try:
+                await self._pubsub_task
+            except asyncio.CancelledError:
+                pass
+            self._pubsub_task = None
+
+    async def connect(self, conn: ClientConnection) -> None:
+        await conn.websocket.accept()
+        async with self._lock:
+            self._rooms.setdefault(conn.room_id, set()).add(conn)
+        await redis_manager.set_presence(conn.room_id, f"{conn.role}:{conn.actor_id}", True)
+
+    async def disconnect(self, conn: ClientConnection) -> None:
+        async with self._lock:
+            conns = self._rooms.get(conn.room_id)
+            if conns and conn in conns:
+                conns.discard(conn)
+                if not conns:
+                    self._rooms.pop(conn.room_id, None)
+        await redis_manager.set_presence(conn.room_id, f"{conn.role}:{conn.actor_id}", False)
+
+    async def send_personal(self, conn: ClientConnection, payload: Dict[str, Any]) -> None:
+        try:
+            await conn.websocket.send_json(payload)
+        except Exception:
+            await self.disconnect(conn)
+
+    async def broadcast_room(
+        self,
+        room_id: str,
+        payload: Dict[str, Any],
+        target_roles: Optional[Set[str]] = None,
+    ) -> None:
+        """
+        Publish room event to Redis Pub/Sub (for multi-instance fan-out) AND
+        deliver locally if Redis pub/sub listener is unavailable (e.g. unit tests).
+        """
+        if target_roles is not None:
+            payload = {**payload, "_target_roles": list(target_roles)}
+
+        if redis_manager.client is not None and self._pubsub_task and not self._pubsub_task.done():
+            await redis_manager.publish_room_event(room_id, payload)
+        else:
+            await self._deliver_local(room_id, payload)
+
+    async def _deliver_local(self, room_id: str, payload: Dict[str, Any]) -> None:
+        target_roles = payload.get("_target_roles")
+        clean_payload = payload
+        if "_target_roles" in payload:
+            clean_payload = {k: v for k, v in payload.items() if k != "_target_roles"}
+
+        async with self._lock:
+            conns = list(self._rooms.get(room_id, set()))
+
+        if not conns:
+            return
+
+        async def _safe_send(c: ClientConnection) -> None:
+            if target_roles and c.role not in target_roles:
+                return
+            try:
+                await c.websocket.send_json(clean_payload)
+            except Exception:
+                await self.disconnect(c)
+
+        await asyncio.gather(*[_safe_send(c) for c in conns], return_exceptions=True)
+
+    async def send_to_player(self, room_id: str, match_player_id: str, payload: Dict[str, Any]) -> None:
+        async with self._lock:
+            conns = list(self._rooms.get(room_id, set()))
+        for conn in conns:
+            if conn.role == "player" and conn.actor_id == match_player_id:
+                await self.send_personal(conn, payload)
+
+
+ws_manager = ConnectionManager()

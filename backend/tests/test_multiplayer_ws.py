@@ -1,0 +1,80 @@
+"""WebSocket multiplayer, authorization, clock ping/pong, and reconnection tests."""
+
+import pytest
+from starlette.testclient import TestClient
+
+from app.main import app
+
+
+def test_websocket_multiplayer_round_flow(test_db_engine):
+    with TestClient(app) as tc:
+        room = tc.post("/api/rooms", json={"max_rounds": 10}).json()
+        rid, htok = room["room_id"], room["host_token"]
+
+        p1 = tc.post(f"/api/rooms/{rid}/join", json={"username": "PlayerOne"}).json()
+        p2 = tc.post(f"/api/rooms/{rid}/join", json={"username": "PlayerTwo"}).json()
+
+        with tc.websocket_connect(f"/ws/rooms/{rid}?role=host&token={htok}") as ws_host, \
+             tc.websocket_connect(f"/ws/rooms/{rid}?role=player&token={p1['session_token']}") as ws_p1, \
+             tc.websocket_connect(f"/ws/rooms/{rid}?role=player&token={p2['session_token']}") as ws_p2:
+
+            # Ping / Pong clock sync
+            ws_p1.send_json({"type": "ping", "data": {"client_sent_ms": 12345}})
+            pong_found = False
+            for _ in range(5):
+                ev = ws_p1.receive_json()
+                if ev["type"] == "pong":
+                    assert ev["data"]["client_sent_ms"] == 12345
+                    pong_found = True
+                    break
+            assert pong_found
+
+            # Unauthorized player cannot start match
+            ws_p1.send_json({"type": "start_match", "data": {}})
+            err_ev = ws_p1.receive_json()
+            assert err_ev["type"] == "error"
+
+            # Host starts match & round 1 with countdown=0
+            ws_host.send_json({"type": "start_match", "data": {}})
+            ws_host.send_json({"type": "start_round", "data": {"countdown_seconds": 0, "duration_seconds": 10}})
+
+            # Both players receive identical round_started grid
+            def read_until(ws, expected_type):
+                for _ in range(15):
+                    msg = ws.receive_json()
+                    if msg["type"] == expected_type:
+                        return msg
+                raise AssertionError(f"Did not receive {expected_type}")
+
+            rs1 = read_until(ws_p1, "round_started")
+            rs2 = read_until(ws_p2, "round_started")
+            assert rs1["data"]["grid_data"] == rs2["data"]["grid_data"]
+            assert rs1["data"]["target_number"] == rs2["data"]["target_number"]
+            assert rs1["data"]["target_colour"] == rs2["data"]["target_colour"]
+            assert len(rs1["data"]["grid_data"]) == 30
+
+            # Player 1 submits correct button via WS
+            target_btn = next(
+                b
+                for b in rs1["data"]["grid_data"]
+                if b["number"] == rs1["data"]["target_number"] and b["colour"] == rs1["data"]["target_colour"]
+            )
+            ws_p1.send_json(
+                {
+                    "type": "submit_answer",
+                    "data": {
+                        "round_id": rs1["data"]["round_id"],
+                        "button_id": target_btn["button_id"],
+                        "client_reaction_ms": 175,
+                    },
+                }
+            )
+            accepted = read_until(ws_p1, "answer_accepted")
+            assert accepted["data"]["points"] == 90
+
+            # Reconnect REST check restores personal attempt
+            rec = tc.post(
+                f"/api/rooms/{rid}/reconnect",
+                json={"role": "player", "token": p1["session_token"]},
+            ).json()
+            assert rec["personal_attempt"]["points"] == 90
