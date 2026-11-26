@@ -1,70 +1,90 @@
 
 services:
+  # Redis - Multiplayer game sessions
   - type: keyvalue
     name: reaction-royale-redis
     region: oregon
-    plan: starter
+    plan: free
     maxmemoryPolicy: noeviction
     ipAllowList: []
 
+  # Backend - Docker API
   - type: web
     name: reaction-royale-api
     runtime: docker
     region: oregon
-    plan: starter
+    plan: free
     dockerfilePath: ./deployment/Dockerfile.backend
     dockerContext: .
     healthCheckPath: /api/health
+
     envVars:
       - key: ENVIRONMENT
         value: production
+
       - key: LOG_LEVEL
         value: INFO
+
       - key: DATABASE_URL
         fromDatabase:
           name: reaction-royale-db
           property: connectionString
+
       - key: SYNC_DATABASE_URL
         value: ""
+
       - key: REDIS_URL
         fromService:
           type: keyvalue
           name: reaction-royale-redis
           property: connectionString
+
       - key: PUBLIC_APP_URL
         value: https://reaction-royale-web.onrender.com
+
       - key: FRONTEND_URL
         value: https://reaction-royale-web.onrender.com
+
       - key: BACKEND_URL
         value: https://reaction-royale-api.onrender.com
+
       - key: CORS_ORIGINS
         value: https://reaction-royale-web.onrender.com
+
       - key: SECRET_KEY
         generateValue: true
+
       - key: HOST_TOKEN_SECRET
         generateValue: true
+
       - key: PLAYER_SESSION_SECRET
         generateValue: true
 
+  # Frontend - React/Vite Static Site
   - type: web
     name: reaction-royale-web
     runtime: static
+
+    rootDir: ./frontend
     buildCommand: npm ci && npm run build
     staticPublishPath: ./dist
-    rootDir: ./frontend
+
     routes:
       - type: rewrite
         source: /*
         destination: /index.html
+
     envVars:
       - key: VITE_API_BASE_URL
         value: https://reaction-royale-api.onrender.com
+
       - key: VITE_WS_BASE_URL
         value: wss://reaction-royale-api.onrender.com
 
+# PostgreSQL Database
 databases:
   - name: reaction-royale-db
     region: oregon
-    plan: basic-256mb
+    plan: free
     postgresMajorVersion: "16"
     ipAllowList: []
