@@ -1,6 +1,6 @@
 """Use time-based matches and expand each round to 40 buttons.
 
-Revision ID: 0002_time_based_matches_and_40_buttons
+Revision ID: 0002_time_based_40_buttons
 Revises: 0001_initial_schema
 Create Date: 2026-11-27 00:00:00.000000
 """
@@ -10,7 +10,7 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
-revision: str = "0002_time_based_matches_and_40_buttons"
+revision: str = "0002_time_based_40_buttons"
 down_revision: Union[str, None] = "0001_initial_schema"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
