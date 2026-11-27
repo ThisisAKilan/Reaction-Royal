@@ -8,7 +8,8 @@ import { useGameStore } from '../stores/useGameStore';
 export function HostCreatePage() {
   const navigate = useNavigate();
   const setHostAuth = useGameStore((s) => s.setHostAuth);
-  const [maxRounds, setMaxRounds] = useState(20);
+  const [selectedDuration, setSelectedDuration] = useState('3');
+  const [customDuration, setCustomDuration] = useState(20);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -18,7 +19,13 @@ export function HostCreatePage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await createRoom(maxRounds);
+      const durationMinutes =
+        selectedDuration === 'custom' ? customDuration : Number(selectedDuration);
+      if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 120) {
+        setError('Choose a match duration between 1 and 120 minutes.');
+        return;
+      }
+      const res = await createRoom(durationMinutes);
       setHostAuth({
         roomId: res.room_id,
         hostToken: res.host_token,
@@ -48,20 +55,42 @@ export function HostCreatePage() {
 
         <form onSubmit={handleCreate} className="space-y-5">
           <div>
-            <label htmlFor="maxRounds" className="block text-sm font-semibold text-slate-200 mb-2">
-              Maximum Rounds (1–20)
+            <label htmlFor="matchDuration" className="block text-sm font-semibold text-slate-200 mb-2">
+              Match Duration
             </label>
-            <input
-              id="maxRounds"
-              type="number"
-              min={1}
-              max={20}
-              value={maxRounds}
-              onChange={(e) => setMaxRounds(Math.min(20, Math.max(1, Number(e.target.value) || 1)))}
+            <select
+              aria-label="Match duration"
+              value={selectedDuration}
+              onChange={(e) => setSelectedDuration(e.target.value)}
               className="w-full rounded-xl bg-slate-900 border border-slate-700 px-4 py-3 font-mono text-white focus:border-cyan-400 focus:outline-none"
-            />
+            >
+              {[1, 2, 3, 5, 10, 15].map((minutes) => (
+                <option key={minutes} value={minutes}>
+                  {minutes} minute{minutes === 1 ? '' : 's'}
+                </option>
+              ))}
+              <option value="custom">Custom duration</option>
+            </select>
+            {selectedDuration === 'custom' && (
+              <div className="mt-3">
+                <label htmlFor="customDuration" className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  Custom duration in minutes (1–120)
+                </label>
+                <input
+                  id="customDuration"
+                  type="number"
+                  min={1}
+                  max={120}
+                  step={1}
+                  required
+                  value={customDuration}
+                  onChange={(e) => setCustomDuration(Number(e.target.value))}
+                  className="w-full rounded-xl bg-slate-900 border border-slate-700 px-4 py-3 font-mono text-white focus:border-cyan-400 focus:outline-none"
+                />
+              </div>
+            )}
             <p className="text-xs text-slate-400 mt-1.5">
-              You control each round manually and can end the competition early at any time.
+              Rounds progress automatically. You can end the match early from the host dashboard.
             </p>
           </div>
 

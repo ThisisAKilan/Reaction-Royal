@@ -27,6 +27,8 @@ interface GameState {
   leaderboard: LeaderboardEntry[];
   lastRoundResults: RoundDetailedResult | null;
   personalResult: PersonalRoundResult | null;
+  personalScore: number;
+  personalRank: number | null;
   matchResults: MatchResults | null;
   clockOffsetMs: number;
   wsConnected: boolean;
@@ -40,6 +42,7 @@ interface GameState {
   setLeaderboard: (entries: LeaderboardEntry[]) => void;
   setLastRoundResults: (results: RoundDetailedResult | null) => void;
   setPersonalResult: (result: PersonalRoundResult | null) => void;
+  setPersonalStanding: (score: number, rank: number | null) => void;
   setMatchResults: (results: MatchResults | null) => void;
   setClockOffsetMs: (offsetMs: number) => void;
   setWsConnected: (connected: boolean) => void;
@@ -79,6 +82,8 @@ export const useGameStore = create<GameState>((set) => ({
   leaderboard: [],
   lastRoundResults: null,
   personalResult: null,
+  personalScore: 0,
+  personalRank: null,
   matchResults: null,
   clockOffsetMs: 0,
   wsConnected: false,
@@ -97,6 +102,7 @@ export const useGameStore = create<GameState>((set) => ({
   setLeaderboard: (leaderboard) => set({ leaderboard }),
   setLastRoundResults: (lastRoundResults) => set({ lastRoundResults }),
   setPersonalResult: (personalResult) => set({ personalResult }),
+  setPersonalStanding: (personalScore, personalRank) => set({ personalScore, personalRank }),
   setMatchResults: (matchResults) => set({ matchResults }),
   setClockOffsetMs: (clockOffsetMs) => set({ clockOffsetMs }),
   setWsConnected: (wsConnected) => set({ wsConnected }),
@@ -116,6 +122,8 @@ export const useGameStore = create<GameState>((set) => ({
       leaderboard: [],
       lastRoundResults: null,
       personalResult: null,
+      personalScore: 0,
+      personalRank: null,
       matchResults: null,
       errorMessage: null,
     }),

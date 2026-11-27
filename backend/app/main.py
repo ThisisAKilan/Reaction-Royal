@@ -10,9 +10,10 @@ from app.api.routes_health import router as health_router
 from app.api.routes_rooms import router as rooms_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
+from app.database import session as db_session
 from app.database.session import engine, init_db_models
 from app.redis.client import redis_manager
-from app.services.match_service import round_timers
+from app.services.match_service import resume_active_matches, round_timers
 from app.websocket.manager import ws_manager
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,7 @@ async def lifespan(_: FastAPI):
     except Exception as exc:
         logger.warning("Redis unavailable at startup (%s); continuing with degraded cache", exc)
 
+    await resume_active_matches(db_session.AsyncSessionLocal)
     yield
 
     round_timers.cancel_all()
@@ -46,7 +48,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     application = FastAPI(
         title="Reaction Royale API",
-        description="Real-time multiplayer 30-button visual-search reaction competition backend.",
+        description="Real-time multiplayer 40-button visual-search reaction competition backend.",
         version="1.0.0",
         lifespan=lifespan,
     )

@@ -2,7 +2,7 @@
 
 **Find the target. Beat the clock. Become the champion.**
 
-Reaction Royale is a QR-based, real-time multiplayer visual-search competition. Each round synchronizes exactly 30 server-generated buttons across all players.
+Reaction Royale is a QR-based, real-time multiplayer visual-search competition. Each round synchronizes exactly 40 server-generated buttons across all players.
 
 ## Technology stack
 
@@ -14,11 +14,12 @@ Reaction Royale is a QR-based, real-time multiplayer visual-search competition. 
 
 ## Features
 
-- 30-button grids: 6×5 on desktop and 5×6 on mobile
+- 40-button grids: 8×5 on desktop/tablet and 5×8 on mobile
 - Cryptographically random room IDs and QR joining links
-- Host lobby, start/round controls, live telemetry, and early match ending
+- Host lobby, match-duration selection, automatic rounds, live telemetry, and early match ending
 - Server-authoritative answer validation and duplicate-submission prevention
-- Round countdown, false-start detection, reaction-time scoring, and leaderboards
+- Server-deadline countdown, false-start detection, reaction-time scoring, and leaderboards
+- Top-five player leaderboard during matches; full final leaderboard after completion
 - WebSocket reconnection, player presence, and Redis Pub/Sub broadcasting
 - Final podium, match statistics, and CSV export
 - Responsive desktop, tablet, and mobile UI
@@ -48,6 +49,7 @@ Start the backend:
 
 ```powershell
 cd backend
+.\.venv\Scripts\alembic.exe upgrade head
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
@@ -62,7 +64,7 @@ Open `http://127.0.0.1:5173`.
 
 ## PostgreSQL and Redis
 
-PostgreSQL is supported in production. Set `DATABASE_URL` to `postgresql+asyncpg://...` and `SYNC_DATABASE_URL` to `postgresql+psycopg://...`, then run `alembic upgrade head`. Redis must be reachable at `REDIS_URL` for presence and Pub/Sub fan-out. Docker and PostgreSQL binaries were not available in the current Windows environment, so local verification uses SQLite and Redis.
+PostgreSQL is supported in production. Set `DATABASE_URL` to `postgresql+asyncpg://...` and `SYNC_DATABASE_URL` to `postgresql+psycopg://...`, then run `alembic upgrade head`. Redis must be reachable at `REDIS_URL` for presence and Pub/Sub fan-out. Match deadlines and round state are persisted in PostgreSQL so a backend restart can resume the lifecycle.
 
 ## Testing
 

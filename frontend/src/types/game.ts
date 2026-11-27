@@ -63,7 +63,7 @@ export interface RoomDetails {
   match_id: string;
   room_id: string;
   status: 'LOBBY' | 'IN_PROGRESS' | 'FINISHED' | string;
-  max_rounds: number;
+  duration_minutes: number;
   current_round: number;
   completed_rounds: number;
   joining_url: string;
@@ -73,6 +73,8 @@ export interface RoomDetails {
   disconnected_participants: number;
   created_at: string;
   started_at?: string | null;
+  deadline_at?: string | null;
+  deadline_epoch_ms?: number | null;
   finished_at?: string | null;
   active_round: RoundSummary | null;
   leaderboard: LeaderboardEntry[];
@@ -115,7 +117,7 @@ export interface MatchResults {
   room_id: string;
   status: string;
   total_rounds_completed: number;
-  max_rounds: number;
+  duration_minutes: number;
   started_at: string | null;
   finished_at: string | null;
   duration_seconds: number | null;

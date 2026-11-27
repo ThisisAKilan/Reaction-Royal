@@ -8,10 +8,11 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.database import session as db_session
 from app.core.config import get_settings
 from app.game.engine import generate_round_puzzle
 from app.game.leaderboard import LeaderboardPlayerStats, rank_leaderboard
@@ -50,11 +51,13 @@ logger = logging.getLogger(__name__)
 
 
 class RoundTimerRegistry:
-    """Manages per-round async countdown/deadline tasks with safe cancellation."""
+    """Tracks local lifecycle tasks; timestamps and status remain persisted in PostgreSQL."""
 
     def __init__(self) -> None:
         self._tasks: Dict[str, asyncio.Task] = {}
         self._locks: Dict[str, asyncio.Lock] = {}
+        self._match_tasks: Dict[str, asyncio.Task] = {}
+        self._match_events: Dict[str, asyncio.Event] = {}
 
     def get_lock(self, round_id: str) -> asyncio.Lock:
         if round_id not in self._locks:
@@ -67,16 +70,46 @@ class RoundTimerRegistry:
             old.cancel()
         self._tasks[round_id] = task
 
+    def has_round_task(self, round_id: str) -> bool:
+        task = self._tasks.get(round_id)
+        return task is not None and not task.done()
+
+    def register_match(self, match_id: str, task: asyncio.Task) -> None:
+        old = self._match_tasks.get(match_id)
+        if old and not old.done():
+            if task is not old and not task.done():
+                task.cancel()
+            return
+        self._match_tasks[match_id] = task
+
+    def has_match_task(self, match_id: str) -> bool:
+        task = self._match_tasks.get(match_id)
+        return task is not None and not task.done()
+
+    def match_event(self, match_id: str) -> asyncio.Event:
+        return self._match_events.setdefault(match_id, asyncio.Event())
+
+    def notify_match(self, match_id: str) -> None:
+        self.match_event(match_id).set()
+
+    def cancel_match(self, match_id: str) -> None:
+        task = self._match_tasks.pop(match_id, None)
+        if task and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+        self._match_events.pop(match_id, None)
+
     def cancel_for_round(self, round_id: str) -> None:
         task = self._tasks.pop(round_id, None)
-        if task and not task.done():
+        if task and not task.done() and task is not asyncio.current_task():
             task.cancel()
 
     def cancel_all(self) -> None:
-        for task in list(self._tasks.values()):
-            if not task.done():
+        for task in list(self._tasks.values()) + list(self._match_tasks.values()):
+            if not task.done() and task is not asyncio.current_task():
                 task.cancel()
         self._tasks.clear()
+        self._match_tasks.clear()
+        self._match_events.clear()
 
 
 round_timers = RoundTimerRegistry()
@@ -91,6 +124,52 @@ def build_joining_url(room_id: str) -> str:
         if "localhost" in base.lower() or "127.0.0.1" in base.lower():
             raise HTTPException(status_code=500, detail="PUBLIC_APP_URL cannot use localhost in production.")
     return f"{base}/join/{room_id}"
+
+
+async def broadcast_leaderboard(
+    match: Match,
+    leaderboard: List[dict],
+    round_id: Optional[str] = None,
+    round_summary: Optional[dict] = None,
+    include_personal_standings: bool = False,
+) -> None:
+    """Keep the live player feed limited to five rows; only authenticated hosts get all rows."""
+    event_data = {"leaderboard": leaderboard}
+    if round_summary is not None:
+        event_data["round_summary"] = round_summary
+    public_data = {**event_data, "leaderboard": leaderboard if match.status == "FINISHED" else leaderboard[:5]}
+
+    await ws_manager.broadcast_room(
+        match.room_id,
+        build_ws_event(
+            "leaderboard_updated", match.room_id, match.id, round_id=round_id, data=event_data
+        ),
+        target_roles={"host"},
+    )
+    await ws_manager.broadcast_room(
+        match.room_id,
+        build_ws_event(
+            "leaderboard_updated", match.room_id, match.id, round_id=round_id, data=public_data
+        ),
+        target_roles={"player", "arena"},
+    )
+    if include_personal_standings:
+        for entry in leaderboard:
+            await ws_manager.send_to_player(
+                match.room_id,
+                entry["match_player_id"],
+                build_ws_event(
+                    "personal_standing",
+                    match.room_id,
+                    match.id,
+                    round_id=round_id,
+                    player_id=entry["match_player_id"],
+                    data={
+                        "cumulative_score": entry["cumulative_score"],
+                        "rank": entry["rank"],
+                    },
+                ),
+            )
 
 
 async def _get_match_by_room(db: AsyncSession, raw_room_id: str) -> Match:
@@ -143,9 +222,10 @@ async def authenticate_player_for_match(
     return mp
 
 
-async def create_room(db: AsyncSession, max_rounds: int = 20) -> dict:
+async def create_room(db: AsyncSession, duration_minutes: int = 3) -> dict:
     settings = get_settings()
-    bounded_rounds = min(max(1, max_rounds), settings.max_rounds_per_match)
+    if not 1 <= duration_minutes <= 120:
+        raise HTTPException(status_code=422, detail="Match duration must be between 1 and 120 minutes.")
     now = utc_now()
     expires_at = now + timedelta(seconds=settings.room_ttl_seconds)
 
@@ -163,8 +243,8 @@ async def create_room(db: AsyncSession, max_rounds: int = 20) -> dict:
     match = Match(
         room_id=room_id,
         status="LOBBY",
-        max_rounds=bounded_rounds,
         current_round=0,
+        duration_minutes=duration_minutes,
         created_at=now,
         expires_at=expires_at,
     )
@@ -185,7 +265,7 @@ async def create_room(db: AsyncSession, max_rounds: int = 20) -> dict:
         MatchEvent(
             match_id=match.id,
             event_type="room_created",
-            event_payload={"room_id": room_id, "max_rounds": bounded_rounds},
+            event_payload={"room_id": room_id, "duration_minutes": duration_minutes},
         )
     )
     await db.commit()
@@ -197,7 +277,7 @@ async def create_room(db: AsyncSession, max_rounds: int = 20) -> dict:
             "match_id": match.id,
             "room_id": room_id,
             "status": match.status,
-            "max_rounds": match.max_rounds,
+            "duration_minutes": match.duration_minutes,
             "current_round": 0,
         },
         ttl_seconds=settings.room_ttl_seconds,
@@ -210,7 +290,7 @@ async def create_room(db: AsyncSession, max_rounds: int = 20) -> dict:
         "host_token": raw_host_token,
         "joining_url": joining_url,
         "qr_url": f"/api/rooms/{room_id}/qr",
-        "max_rounds": match.max_rounds,
+        "duration_minutes": match.duration_minutes,
         "status": match.status,
         "created_at": match.created_at,
     }
@@ -330,15 +410,7 @@ async def join_room(db: AsyncSession, raw_room_id: str, raw_username: str) -> di
             },
         ),
     )
-    await ws_manager.broadcast_room(
-        match.room_id,
-        build_ws_event(
-            "leaderboard_updated",
-            match.room_id,
-            match.id,
-            data={"leaderboard": leaderboard},
-        ),
-    )
+    await broadcast_leaderboard(match, leaderboard)
 
     return {
         "match_id": match.id,
@@ -357,17 +429,28 @@ async def join_room(db: AsyncSession, raw_room_id: str, raw_username: str) -> di
 
 async def start_match(db: AsyncSession, raw_room_id: str, host_token: str) -> dict:
     match = await _get_match_by_room(db, raw_room_id)
+    locked_match = await db.execute(select(Match).where(Match.id == match.id).with_for_update())
+    match = locked_match.scalar_one()
     await verify_host_for_match(db, match, host_token)
 
-    if match.status == "FINISHED":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Match has already finished.")
-    if match.status == "IN_PROGRESS":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Match has already started.")
+    if match.status != "LOBBY":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Match has already started or finished.")
 
     now = utc_now()
     match.status = "IN_PROGRESS"
     match.started_at = now
-    db.add(MatchEvent(match_id=match.id, event_type="match_started", event_payload={"started_at": now.isoformat()}))
+    match.deadline_at = now + timedelta(minutes=match.duration_minutes)
+    db.add(
+        MatchEvent(
+            match_id=match.id,
+            event_type="match_started",
+            event_payload={
+                "started_at": now.isoformat(),
+                "deadline_at": match.deadline_at.isoformat(),
+                "duration_minutes": match.duration_minutes,
+            },
+        )
+    )
     await db.commit()
 
     await redis_manager.set_room_state(
@@ -376,8 +459,9 @@ async def start_match(db: AsyncSession, raw_room_id: str, host_token: str) -> di
             "match_id": match.id,
             "room_id": match.room_id,
             "status": match.status,
-            "max_rounds": match.max_rounds,
+            "duration_minutes": match.duration_minutes,
             "current_round": match.current_round,
+            "deadline_at": match.deadline_at.isoformat(),
         },
         ttl_seconds=get_settings().room_ttl_seconds,
     )
@@ -388,10 +472,32 @@ async def start_match(db: AsyncSession, raw_room_id: str, host_token: str) -> di
             "match_started",
             match.room_id,
             match.id,
-            data={"status": "IN_PROGRESS", "started_at": now.isoformat()},
+            data={
+                "status": "IN_PROGRESS",
+                "started_at": now.isoformat(),
+                "deadline_at": match.deadline_at.isoformat(),
+                "deadline_epoch_ms": round(to_epoch_ms(match.deadline_at), 2),
+                "duration_minutes": match.duration_minutes,
+            },
         ),
     )
-    return {"room_id": match.room_id, "status": match.status, "started_at": now.isoformat()}
+    round_timers.register_match(
+        match.id,
+        asyncio.create_task(
+            _coordinate_match_lifecycle(
+                session_factory=db_session.AsyncSessionLocal,
+                match_id=match.id,
+                room_id=match.room_id,
+            )
+        ),
+    )
+    return {
+        "room_id": match.room_id,
+        "status": match.status,
+        "started_at": now.isoformat(),
+        "deadline_at": match.deadline_at.isoformat(),
+        "duration_minutes": match.duration_minutes,
+    }
 
 
 async def start_next_round(
@@ -401,20 +507,21 @@ async def start_next_round(
     session_factory: async_sessionmaker[AsyncSession],
     countdown_seconds: Optional[int] = None,
     duration_seconds: Optional[int] = None,
+    automatic: bool = False,
 ) -> dict:
     settings = get_settings()
     match = await _get_match_by_room(db, raw_room_id)
-    await verify_host_for_match(db, match, host_token)
+    locked_match = await db.execute(
+        select(Match).where(Match.id == match.id).with_for_update()
+    )
+    match = locked_match.scalar_one()
+    if not automatic:
+        await verify_host_for_match(db, match, host_token)
 
-    if match.status == "LOBBY":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Start the match before starting round 1.")
-    if match.status == "FINISHED":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Match is already finished.")
-    if match.current_round >= match.max_rounds:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Maximum of {match.max_rounds} rounds reached. Please end the match.",
-        )
+    if match.status != "IN_PROGRESS":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The match is not accepting new rounds.")
+    if match.deadline_at is None or ensure_utc(match.deadline_at) <= utc_now():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The match deadline has passed.")
 
     existing_active = await db.execute(
         select(Round).where(
@@ -432,17 +539,23 @@ async def start_next_round(
     eligible_ids = [p.id for p in players]
 
     puzzle = generate_round_puzzle(
-        grid_size=settings.grid_size,
         min_number=settings.grid_min_number,
         max_number=settings.grid_max_number,
     )
 
-    cd_sec = settings.round_countdown_seconds if countdown_seconds is None else max(0, countdown_seconds)
-    dur_sec = settings.round_duration_seconds if duration_seconds is None else max(2, duration_seconds)
-
     now = utc_now()
+    time_remaining = (ensure_utc(match.deadline_at) - now).total_seconds()
+    if time_remaining < 1:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Not enough match time remains for another round.")
+    cd_sec = settings.round_countdown_seconds if countdown_seconds is None else max(0, countdown_seconds)
+    dur_sec = settings.round_duration_seconds if duration_seconds is None else max(1, duration_seconds)
+    if automatic:
+        cd_sec = min(cd_sec, max(0.0, time_remaining - 1.0))
     scheduled_start = now + timedelta(seconds=cd_sec)
-    reaction_deadline = scheduled_start + timedelta(seconds=dur_sec)
+    reaction_deadline = min(
+        scheduled_start + timedelta(seconds=dur_sec),
+        ensure_utc(match.deadline_at),
+    )
     next_round_num = match.current_round + 1
     initial_status = "ACTIVE" if cd_sec == 0 else "COUNTDOWN"
 
@@ -498,7 +611,8 @@ async def start_next_round(
             "match_id": match.id,
             "room_id": match.room_id,
             "status": match.status,
-            "max_rounds": match.max_rounds,
+            "duration_minutes": match.duration_minutes,
+            "deadline_at": ensure_utc(match.deadline_at).isoformat(),
             "current_round": next_round_num,
             "active_round_id": rnd.id,
             "round_status": initial_status,
@@ -509,7 +623,8 @@ async def start_next_round(
     prep_payload = {
         "round_id": rnd.id,
         "round_number": rnd.round_number,
-        "max_rounds": match.max_rounds,
+        "duration_minutes": match.duration_minutes,
+        "deadline_at": ensure_utc(match.deadline_at).isoformat(),
         "eligible_player_ids": eligible_ids,
         "eligible_count": len(eligible_ids),
         "countdown_seconds": cd_sec,
@@ -561,11 +676,13 @@ async def start_next_round(
 
 
 async def _broadcast_round_started(match: Match, rnd: Round) -> None:
-    """Broadcast the shared 30-button grid and target at official scheduled start."""
+    """Broadcast the shared 40-button grid and target at official scheduled start."""
     started_data = {
         "round_id": rnd.id,
         "round_number": rnd.round_number,
-        "max_rounds": match.max_rounds,
+        "duration_minutes": match.duration_minutes,
+        "deadline_at": ensure_utc(match.deadline_at).isoformat(),
+        "deadline_epoch_ms": round(to_epoch_ms(match.deadline_at), 2),
         "target_number": rnd.target_number,
         "target_colour": rnd.target_colour,
         "grid_data": rnd.grid_data,
@@ -593,20 +710,27 @@ async def _coordinate_round_lifecycle(
         delay_to_start = (ensure_utc(scheduled_start) - utc_now()).total_seconds()
         if delay_to_start > 0:
             await asyncio.sleep(delay_to_start)
-            async with session_factory() as db:
-                res = await db.execute(select(Round).where(Round.id == round_id))
-                rnd = res.scalar_one_or_none()
-                m_res = await db.execute(select(Match).where(Match.id == match_id))
-                match = m_res.scalar_one_or_none()
-                if rnd and match and rnd.status == "COUNTDOWN" and match.status == "IN_PROGRESS":
-                    rnd.status = "ACTIVE"
-                    rnd.started_at = utc_now()
-                    await db.commit()
-                    await _broadcast_round_started(match, rnd)
+
+        async with session_factory() as db:
+            res = await db.execute(select(Round).where(Round.id == round_id).with_for_update())
+            rnd = res.scalar_one_or_none()
+            m_res = await db.execute(select(Match).where(Match.id == match_id))
+            match = m_res.scalar_one_or_none()
+            if (
+                rnd
+                and match
+                and rnd.status == "COUNTDOWN"
+                and match.status == "IN_PROGRESS"
+                and utc_now() < ensure_utc(match.deadline_at)
+            ):
+                rnd.status = "ACTIVE"
+                rnd.started_at = utc_now()
+                await db.commit()
+                await _broadcast_round_started(match, rnd)
 
         delay_to_end = (ensure_utc(reaction_deadline) - utc_now()).total_seconds()
         if delay_to_end > 0:
-            await asyncio.sleep(delay_to_end + 0.5)
+            await asyncio.sleep(delay_to_end)
 
         async with session_factory() as db:
             await finalize_round(db, round_id)
@@ -614,6 +738,137 @@ async def _coordinate_round_lifecycle(
         return
     except Exception as exc:
         logger.exception("Error in round lifecycle task for round %s: %s", round_id, exc)
+
+
+async def _broadcast_match_timer(match: Match) -> None:
+    if match.deadline_at is None:
+        return
+    await ws_manager.broadcast_room(
+        match.room_id,
+        build_ws_event(
+            "match_timer",
+            match.room_id,
+            match.id,
+            data={
+                "deadline_at": ensure_utc(match.deadline_at).isoformat(),
+                "deadline_epoch_ms": round(to_epoch_ms(match.deadline_at), 2),
+                "duration_minutes": match.duration_minutes,
+            },
+        ),
+    )
+
+
+async def _coordinate_match_lifecycle(
+    session_factory: async_sessionmaker[AsyncSession],
+    match_id: str,
+    room_id: str,
+) -> None:
+    previous_round = 0
+    event = round_timers.match_event(match_id)
+    try:
+        while True:
+            event.clear()
+            async with session_factory() as db:
+                match_res = await db.execute(select(Match).where(Match.id == match_id))
+                match = match_res.scalar_one_or_none()
+                if match is None or match.status != "IN_PROGRESS":
+                    return
+                if match.deadline_at is None and match.started_at is not None:
+                    match.deadline_at = ensure_utc(match.started_at) + timedelta(minutes=match.duration_minutes)
+                    await db.commit()
+                if match.deadline_at is None:
+                    logger.error("In-progress match %s has no start time or deadline", match_id)
+                    return
+                deadline = ensure_utc(match.deadline_at)
+                current_round = match.current_round
+                active_res = await db.execute(
+                    select(Round).where(
+                        Round.match_id == match.id,
+                        Round.status.in_(["PREPARING", "COUNTDOWN", "ACTIVE"]),
+                    )
+                )
+                active_round = active_res.scalar_one_or_none()
+
+            now = utc_now()
+            if now >= deadline:
+                if active_round:
+                    async with session_factory() as db:
+                        await finalize_round(db, active_round.id)
+                async with session_factory() as db:
+                    await end_match(db, room_id, "", automatic=True)
+                return
+
+            if active_round:
+                if not round_timers.has_round_task(active_round.id):
+                    round_timers.register(
+                        active_round.id,
+                        asyncio.create_task(
+                            _coordinate_round_lifecycle(
+                                session_factory=session_factory,
+                                match_id=match_id,
+                                room_id=room_id,
+                                round_id=active_round.id,
+                                scheduled_start=active_round.scheduled_start_at,
+                                reaction_deadline=active_round.reaction_deadline,
+                            )
+                        ),
+                    )
+                timeout = min(5.0, max(0.1, (deadline - now).total_seconds()))
+                try:
+                    await asyncio.wait_for(event.wait(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    async with session_factory() as db:
+                        match_res = await db.execute(select(Match).where(Match.id == match_id))
+                        current_match = match_res.scalar_one_or_none()
+                        if current_match and current_match.status == "IN_PROGRESS":
+                            await _broadcast_match_timer(current_match)
+                continue
+
+            if current_round > previous_round:
+                previous_round = current_round
+                transition = get_settings().round_transition_seconds
+                await asyncio.sleep(min(transition, max(0.0, (deadline - now).total_seconds())))
+                continue
+
+            try:
+                async with session_factory() as db:
+                    await start_next_round(
+                        db,
+                        room_id,
+                        "",
+                        session_factory=session_factory,
+                        automatic=True,
+                    )
+            except HTTPException as exc:
+                if exc.status_code != status.HTTP_409_CONFLICT:
+                    raise
+                await asyncio.sleep(0.1)
+    except asyncio.CancelledError:
+        return
+    except Exception:
+        logger.exception("Error in match lifecycle task for match %s", match_id)
+
+
+async def resume_active_matches(session_factory: async_sessionmaker[AsyncSession]) -> None:
+    """Resume persisted deadlines after a backend restart without creating database tick records."""
+    async with session_factory() as db:
+        result = await db.execute(select(Match).where(Match.status.in_(["IN_PROGRESS", "FINISHING"])))
+        matches = result.scalars().all()
+    for match in matches:
+        if match.status == "FINISHING":
+            async with session_factory() as db:
+                await end_match(db, match.room_id, "", automatic=True, resume_finishing=True)
+            continue
+        round_timers.register_match(
+            match.id,
+            asyncio.create_task(
+                _coordinate_match_lifecycle(
+                    session_factory=session_factory,
+                    match_id=match.id,
+                    room_id=match.room_id,
+                )
+            ),
+        )
 
 
 async def submit_answer(
@@ -628,8 +883,8 @@ async def submit_answer(
     force_false_start: bool = False,
 ) -> dict:
     match = await _get_match_by_room(db, raw_room_id)
-    if match.status == "FINISHED":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Match has already finished.")
+    if match.status != "IN_PROGRESS":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The match is not accepting answers.")
 
     mp = await authenticate_player_for_match(db, match, player_token)
     rnd_res = await db.execute(
@@ -778,10 +1033,9 @@ async def submit_answer(
     )
 
     round_stats = await build_round_summary(db, rnd, include_target=True)
-    await ws_manager.broadcast_room(
-        match.room_id,
-        build_ws_event("leaderboard_updated", match.room_id, match.id, round_id=rnd.id, data={"leaderboard": leaderboard, "round_summary": round_stats}),
-    )
+    round_stats["scheduled_start_at"] = ensure_utc(rnd.scheduled_start_at).isoformat()
+    round_stats["reaction_deadline"] = ensure_utc(rnd.reaction_deadline).isoformat()
+    await broadcast_leaderboard(match, leaderboard, round_id=rnd.id, round_summary=round_stats)
 
     # Auto-finalize round if all eligible players have responded
     eligible_count = len(rnd.eligible_player_ids or [])
@@ -794,7 +1048,7 @@ async def submit_answer(
 async def finalize_round(db: AsyncSession, round_id: str) -> Optional[dict]:
     lock = round_timers.get_lock(round_id)
     async with lock:
-        rnd_res = await db.execute(select(Round).where(Round.id == round_id))
+        rnd_res = await db.execute(select(Round).where(Round.id == round_id).with_for_update())
         rnd = rnd_res.scalar_one_or_none()
         if rnd is None or rnd.status in ("COMPLETED", "CANCELLED"):
             return None
@@ -852,30 +1106,87 @@ async def finalize_round(db: AsyncSession, round_id: str) -> Optional[dict]:
                 round_id=rnd.id,
                 data=round_details,
             ),
+            target_roles={"host"},
         )
-        await ws_manager.broadcast_room(
-            match.room_id,
-            build_ws_event(
-                "leaderboard_updated",
+        await broadcast_leaderboard(
+            match,
+            leaderboard,
+            round_id=rnd.id,
+            round_summary=round_details["summary"],
+            include_personal_standings=True,
+        )
+        entries_by_id = {entry["match_player_id"]: entry for entry in leaderboard}
+        for result in round_details["player_results"]:
+            if result["result_status"] != "NO_RESPONSE":
+                continue
+            standing = entries_by_id[result["match_player_id"]]
+            await ws_manager.send_to_player(
                 match.room_id,
-                match.id,
-                round_id=rnd.id,
-                data={"leaderboard": leaderboard, "round_summary": round_details["summary"]},
-            ),
-        )
+                result["match_player_id"],
+                build_ws_event(
+                    "player_result",
+                    match.room_id,
+                    match.id,
+                    round_id=rnd.id,
+                    player_id=result["match_player_id"],
+                    data={
+                        "round_id": rnd.id,
+                        "round_number": rnd.round_number,
+                        "result_status": "NO_RESPONSE",
+                        "points": 0,
+                        "cumulative_score": standing["cumulative_score"],
+                        "rank": standing["rank"],
+                        "reaction_time_ms": None,
+                        "target_button_id": rnd.target_button_id,
+                        "target_number": rnd.target_number,
+                        "target_colour": rnd.target_colour,
+                        "selected_button_id": None,
+                        "selected_number": None,
+                        "selected_colour": None,
+                    },
+                ),
+            )
+        round_timers.notify_match(match.id)
         return round_details
 
 
-async def end_match(db: AsyncSession, raw_room_id: str, host_token: str) -> dict:
+async def end_match(
+    db: AsyncSession,
+    raw_room_id: str,
+    host_token: str,
+    automatic: bool = False,
+    resume_finishing: bool = False,
+) -> dict:
     match = await _get_match_by_room(db, raw_room_id)
-    await verify_host_for_match(db, match, host_token)
+    if not automatic:
+        await verify_host_for_match(db, match, host_token)
 
     if match.status == "FINISHED":
         return await get_match_results(db, match.room_id)
+    if match.status == "FINISHING":
+        if not resume_finishing:
+            if automatic:
+                return {"room_id": match.room_id, "status": "FINISHING"}
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The match is already being finalized.")
+        now = ensure_utc(match.finished_at) if match.finished_at else utc_now()
+    else:
+        locked_match = await db.execute(select(Match).where(Match.id == match.id).with_for_update())
+        match = locked_match.scalar_one()
+        if match.status == "FINISHED":
+            return await get_match_results(db, match.room_id)
+        if match.status == "FINISHING":
+            if not resume_finishing:
+                if automatic:
+                    return {"room_id": match.room_id, "status": "FINISHING"}
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The match is already being finalized.")
+            now = ensure_utc(match.finished_at) if match.finished_at else utc_now()
+        else:
+            now = utc_now()
+            match.status = "FINISHING"
+            match.finished_at = now
+            await db.commit()
 
-    now = utc_now()
-
-    # Cancel any incomplete/active round and discard its incomplete results
+    # A host stop finalizes an active round now; a countdown that has not begun is cancelled.
     active_rounds_res = await db.execute(
         select(Round).where(
             Round.match_id == match.id,
@@ -884,10 +1195,12 @@ async def end_match(db: AsyncSession, raw_room_id: str, host_token: str) -> dict
     )
     active_rounds = active_rounds_res.scalars().all()
     for rnd in active_rounds:
-        round_timers.cancel_for_round(rnd.id)
-        rnd.status = "CANCELLED"
-        rnd.ended_at = now
-        await db.execute(delete(PlayerRoundResult).where(PlayerRoundResult.round_id == rnd.id))
+        if rnd.status == "ACTIVE" or ensure_utc(rnd.scheduled_start_at) <= now:
+            await finalize_round(db, rnd.id)
+        else:
+            round_timers.cancel_for_round(rnd.id)
+            rnd.status = "CANCELLED"
+            rnd.ended_at = now
 
     await db.flush()
 
@@ -895,7 +1208,6 @@ async def end_match(db: AsyncSession, raw_room_id: str, host_token: str) -> dict
     await _recalculate_scores_from_completed_rounds(db, match.id)
 
     match.status = "FINISHED"
-    match.finished_at = now
     db.add(MatchEvent(match_id=match.id, event_type="match_finished", event_payload={"finished_at": now.isoformat()}))
     await db.commit()
 
@@ -907,7 +1219,8 @@ async def end_match(db: AsyncSession, raw_room_id: str, host_token: str) -> dict
             "match_id": match.id,
             "room_id": match.room_id,
             "status": "FINISHED",
-            "max_rounds": match.max_rounds,
+            "duration_minutes": match.duration_minutes,
+            "deadline_at": match.deadline_at.isoformat() if match.deadline_at else None,
             "current_round": match.current_round,
         },
         ttl_seconds=get_settings().room_ttl_seconds,
@@ -917,10 +1230,8 @@ async def end_match(db: AsyncSession, raw_room_id: str, host_token: str) -> dict
         match.room_id,
         build_ws_event("match_finished", match.room_id, match.id, data=results),
     )
-    await ws_manager.broadcast_room(
-        match.room_id,
-        build_ws_event("leaderboard_updated", match.room_id, match.id, data={"leaderboard": results["leaderboard"]}),
-    )
+    await broadcast_leaderboard(match, results["leaderboard"])
+    round_timers.cancel_match(match.id)
     return results
 
 
@@ -1059,7 +1370,11 @@ async def build_round_detailed_results(db: AsyncSession, rnd: Round) -> dict:
     }
 
 
-async def get_room_details(db: AsyncSession, raw_room_id: str) -> dict:
+async def get_room_details(
+    db: AsyncSession,
+    raw_room_id: str,
+    include_full_leaderboard: bool = False,
+) -> dict:
     match = await _get_match_by_room(db, raw_room_id)
     leaderboard = await compute_leaderboard(db, match)
     total = len(leaderboard)
@@ -1086,7 +1401,7 @@ async def get_room_details(db: AsyncSession, raw_room_id: str) -> dict:
         "match_id": match.id,
         "room_id": match.room_id,
         "status": match.status,
-        "max_rounds": match.max_rounds,
+        "duration_minutes": match.duration_minutes,
         "current_round": match.current_round,
         "completed_rounds": completed_rounds,
         "joining_url": build_joining_url(match.room_id),
@@ -1096,14 +1411,25 @@ async def get_room_details(db: AsyncSession, raw_room_id: str) -> dict:
         "disconnected_participants": total - connected,
         "created_at": match.created_at,
         "started_at": match.started_at,
+        "deadline_at": match.deadline_at,
+        "deadline_epoch_ms": round(to_epoch_ms(match.deadline_at), 2) if match.deadline_at else None,
         "finished_at": match.finished_at,
         "active_round": active_round_payload,
-        "leaderboard": leaderboard,
+        "leaderboard": (
+            leaderboard
+            if include_full_leaderboard or match.status == "FINISHED"
+            else leaderboard[:5]
+        ),
     }
 
 
 async def get_match_results(db: AsyncSession, raw_room_id: str) -> dict:
     match = await _get_match_by_room(db, raw_room_id)
+    if match.status != "FINISHED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Final results are available after the match has finished.",
+        )
     leaderboard = await compute_leaderboard(db, match)
     rounds_res = await db.execute(
         select(Round).where(Round.match_id == match.id, Round.status == "COMPLETED").order_by(Round.round_number.asc())
@@ -1135,7 +1461,7 @@ async def get_match_results(db: AsyncSession, raw_room_id: str) -> dict:
         "room_id": match.room_id,
         "status": match.status,
         "total_rounds_completed": len(completed_rounds),
-        "max_rounds": match.max_rounds,
+        "duration_minutes": match.duration_minutes,
         "started_at": ensure_utc(match.started_at).isoformat() if match.started_at else None,
         "finished_at": ensure_utc(match.finished_at).isoformat() if match.finished_at else None,
         "duration_seconds": duration_seconds,
@@ -1150,12 +1476,13 @@ async def get_match_results(db: AsyncSession, raw_room_id: str) -> dict:
 
 async def reconnect_actor(db: AsyncSession, raw_room_id: str, role: str, token: str) -> dict:
     match = await _get_match_by_room(db, raw_room_id)
-    details = await get_room_details(db, match.room_id)
     if role == "host":
         hs = await verify_host_for_match(db, match, token)
+        details = await get_room_details(db, match.room_id, include_full_leaderboard=True)
         return {"role": "host", "host_session_id": hs.id, "room": details}
 
     mp = await authenticate_player_for_match(db, match, token)
+    details = await get_room_details(db, match.room_id)
     mp.connection_status = "CONNECTED"
     mp.last_seen_at = utc_now()
     await db.commit()
@@ -1181,11 +1508,17 @@ async def reconnect_actor(db: AsyncSession, raw_room_id: str, role: str, token: 
                 "selected_colour": pr.selected_colour,
             }
 
+    full_leaderboard = await compute_leaderboard(db, match)
+    own_rank = next(
+        (entry["rank"] for entry in full_leaderboard if entry["match_player_id"] == mp.id),
+        None,
+    )
     return {
         "role": "player",
         "match_player_id": mp.id,
         "username": mp.display_name,
         "cumulative_score": mp.cumulative_score,
+        "rank": own_rank,
         "personal_attempt": personal_attempt,
         "room": details,
     }

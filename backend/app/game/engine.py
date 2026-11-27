@@ -1,4 +1,4 @@
-"""30-button visual-search puzzle generator and target selector."""
+"""40-button visual-search puzzle generator and target selector."""
 
 from dataclasses import dataclass
 import secrets
@@ -15,9 +15,9 @@ PALETTE_COLOURS: Tuple[str, ...] = (
     "CYAN",
 )
 
-GRID_COLUMNS = 6
+GRID_COLUMNS = 8
 GRID_ROWS = 5
-EXPECTED_GRID_SIZE = 30
+EXPECTED_GRID_SIZE = 40
 
 _sys_rng = secrets.SystemRandom()
 
@@ -79,7 +79,7 @@ def generate_round_puzzle(
     max_number: int = 99,
 ) -> GeneratedPuzzle:
     """
-    Generate a 30-button visual-search grid with:
+    Generate a 40-button visual-search grid with:
     - All 8 colours represented across the grid
     - No duplicate (colour, number) pairs
     - Non-sequential, cryptographically shuffled numbers and positions
@@ -89,7 +89,7 @@ def generate_round_puzzle(
         raise ValueError(f"Reaction Royale requires exactly {EXPECTED_GRID_SIZE} buttons.")
     available_numbers = max_number - min_number + 1
     if available_numbers * len(PALETTE_COLOURS) < grid_size:
-        raise ValueError("Number range is too small to generate 30 unique colour-number pairs.")
+        raise ValueError("Number range is too small to generate 40 unique colour-number pairs.")
 
     # Ensure balanced colour distribution across the 8 palette colours
     colours: List[str] = list(PALETTE_COLOURS) * 3  # 24 slots

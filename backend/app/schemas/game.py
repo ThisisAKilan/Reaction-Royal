@@ -15,7 +15,7 @@ class ButtonSchema(BaseModel):
 
 
 class CreateRoomRequest(BaseModel):
-    max_rounds: int = Field(default=20, ge=1, le=20)
+    duration_minutes: int = Field(default=3, ge=1, le=120)
 
 
 class CreateRoomResponse(BaseModel):
@@ -25,7 +25,7 @@ class CreateRoomResponse(BaseModel):
     host_token: str
     joining_url: str
     qr_url: str
-    max_rounds: int
+    duration_minutes: int
     status: str
     created_at: datetime
 
@@ -103,7 +103,7 @@ class RoomDetailResponse(BaseModel):
     match_id: str
     room_id: str
     status: str
-    max_rounds: int
+    duration_minutes: int
     current_round: int
     completed_rounds: int
     joining_url: str
@@ -113,6 +113,8 @@ class RoomDetailResponse(BaseModel):
     disconnected_participants: int
     created_at: datetime
     started_at: Optional[datetime] = None
+    deadline_at: Optional[datetime] = None
+    deadline_epoch_ms: Optional[float] = None
     finished_at: Optional[datetime] = None
     active_round: Optional[Dict[str, Any]] = None
     leaderboard: List[LeaderboardEntrySchema] = Field(default_factory=list)
@@ -133,7 +135,7 @@ class MatchResultsResponse(BaseModel):
     room_id: str
     status: str
     total_rounds_completed: int
-    max_rounds: int
+    duration_minutes: int
     started_at: Optional[datetime]
     finished_at: Optional[datetime]
     duration_seconds: Optional[float]

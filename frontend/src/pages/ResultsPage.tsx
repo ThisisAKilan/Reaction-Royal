@@ -107,7 +107,7 @@ export function ResultsPage() {
             <div className="neon-card rounded-2xl p-4">
               <div className="text-xs text-slate-400">Rounds Completed</div>
               <div className="font-mono text-2xl font-bold text-white mt-1">
-                {results.total_rounds_completed} / {results.max_rounds}
+                {results.total_rounds_completed}
               </div>
             </div>
             <div className="neon-card rounded-2xl p-4">

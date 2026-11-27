@@ -1,26 +1,26 @@
-"""Unit tests for the 30-button visual-search puzzle generator."""
+"""Unit tests for the 40-button visual-search puzzle generator."""
 
 from app.game.engine import EXPECTED_GRID_SIZE, PALETTE_COLOURS, _is_sequential, generate_round_puzzle
 
 
-def test_grid_has_exact_30_buttons_and_valid_metadata():
+def test_grid_has_exact_40_buttons_and_valid_metadata():
     puzzle = generate_round_puzzle()
-    assert len(puzzle.buttons) == EXPECTED_GRID_SIZE == 30
+    assert len(puzzle.buttons) == EXPECTED_GRID_SIZE == 40
 
     button_ids = {b.button_id for b in puzzle.buttons}
-    assert len(button_ids) == 30
+    assert len(button_ids) == 40
 
     positions = [b.position for b in puzzle.buttons]
-    assert positions == list(range(30))
+    assert positions == list(range(40))
 
     pairs = {(b.colour, b.number) for b in puzzle.buttons}
-    assert len(pairs) == 30, "Duplicate (colour, number) combinations are forbidden"
+    assert len(pairs) == 40, "Duplicate (colour, number) combinations are forbidden"
 
     for b in puzzle.buttons:
         assert b.colour in PALETTE_COLOURS
         assert 1 <= b.number <= 99
         assert 0 <= b.row < 5
-        assert 0 <= b.column < 6
+        assert 0 <= b.column < 8
 
 
 def test_exactly_one_valid_target_in_grid():

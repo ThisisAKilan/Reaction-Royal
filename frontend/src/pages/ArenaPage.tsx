@@ -1,6 +1,7 @@
 import { useParams } from 'react-router-dom';
 import { Crown, Trophy, Users, Zap } from 'lucide-react';
 import { LeaderboardTable } from '../components/LeaderboardTable';
+import { MatchCountdown } from '../components/MatchCountdown';
 import { StatusBadge } from '../components/StatusBadge';
 import { TargetCard } from '../components/TargetCard';
 import { useRoomWebSocket } from '../hooks/useRoomWebSocket';
@@ -18,7 +19,7 @@ export function ArenaPage() {
   useRoomWebSocket({ roomId, role: 'arena' });
 
   const leader = leaderboard[0] || null;
-  const topTen = leaderboard.slice(0, 10);
+  const visibleLeaderboard = room?.status === 'FINISHED' ? leaderboard : leaderboard.slice(0, 5);
 
   return (
     <MainLayout
@@ -40,7 +41,7 @@ export function ArenaPage() {
           <div className="neon-card rounded-2xl p-5">
             <div className="text-xs uppercase tracking-widest text-slate-400">Round</div>
             <div className="font-mono text-3xl font-black text-white mt-1">
-              {room?.current_round ?? 0} <span className="text-lg text-slate-400">/ {room?.max_rounds ?? 20}</span>
+              {room?.current_round ?? 0}
             </div>
           </div>
           <div className="neon-card rounded-2xl p-5">
@@ -101,7 +102,14 @@ export function ArenaPage() {
           </div>
         )}
 
-        <LeaderboardTable entries={topTen} showSearch={false} pageSize={10} />
+        {room?.status === 'IN_PROGRESS' && <MatchCountdown />}
+        <LeaderboardTable
+          entries={visibleLeaderboard}
+          showSearch={false}
+          pageSize={5}
+          compact={room?.status !== 'FINISHED'}
+          title={room?.status === 'FINISHED' ? 'Final Leaderboard' : 'Top 5 Leaderboard'}
+        />
       </div>
     </MainLayout>
   );

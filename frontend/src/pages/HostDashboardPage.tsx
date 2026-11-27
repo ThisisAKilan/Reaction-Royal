@@ -9,17 +9,17 @@ import {
   Maximize2,
   Play,
   Share2,
-  SkipForward,
   Trophy,
   Users,
 } from 'lucide-react';
 import { LeaderboardTable } from '../components/LeaderboardTable';
+import { MatchCountdown } from '../components/MatchCountdown';
 import { QRModal } from '../components/QRModal';
 import { RoundStatsPanel } from '../components/RoundStatsPanel';
 import { StatusBadge } from '../components/StatusBadge';
 import { useRoomWebSocket } from '../hooks/useRoomWebSocket';
 import { MainLayout } from '../layouts/MainLayout';
-import { endMatch, getQrImageUrl, startMatch, startNextRound } from '../services/api';
+import { endMatch, getQrImageUrl, startMatch } from '../services/api';
 import { useGameStore } from '../stores/useGameStore';
 import { exportLeaderboardCsv } from '../utils/format';
 
@@ -45,10 +45,6 @@ export function HostDashboardPage() {
 
   const joiningUrl = room?.joining_url || `${window.location.origin}/join/${roomId}`;
   const qrUrl = getQrImageUrl(roomId);
-
-  const roundInFlight =
-    activeRound && ['PREPARING', 'COUNTDOWN', 'ACTIVE'].includes(activeRound.status);
-  const reachedMaxRounds = !!room && room.current_round >= room.max_rounds && !roundInFlight;
 
   async function handleCopyUrl() {
     try {
@@ -206,7 +202,7 @@ export function HostDashboardPage() {
               <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3">
                 <div className="text-[11px] uppercase tracking-wider text-slate-400">Round</div>
                 <div className="font-mono text-lg font-bold text-white mt-0.5">
-                  {room?.current_round ?? 0} / {room?.max_rounds ?? 20}
+                  {room?.current_round ?? 0} played
                 </div>
               </div>
               <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3">
@@ -227,6 +223,7 @@ export function HostDashboardPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
+              <MatchCountdown />
               {room?.status === 'LOBBY' && (
                 <button
                   type="button"
@@ -239,25 +236,15 @@ export function HostDashboardPage() {
                 </button>
               )}
 
-              {room?.status === 'IN_PROGRESS' && !reachedMaxRounds && (
-                <button
-                  type="button"
-                  disabled={!!busyAction || !!roundInFlight}
-                  onClick={() => runHostAction('start_round', () => startNextRound(roomId, hostToken))}
-                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-purple-600 to-cyan-500 px-5 py-3 text-sm font-extrabold text-white shadow-lg hover:brightness-110 disabled:opacity-50"
-                >
-                  <SkipForward className="h-4 w-4" />
-                  {busyAction === 'start_round'
-                    ? 'Starting Round...'
-                    : roundInFlight
-                    ? `Round ${activeRound?.round_number} Active...`
-                    : `START ROUND ${(room?.current_round ?? 0) + 1}`}
-                </button>
+              {room?.status === 'LOBBY' && (
+                <div className="rounded-xl border border-slate-700 bg-slate-900/70 px-4 py-2.5 text-xs font-semibold text-slate-300">
+                  {room.duration_minutes}-minute match · rounds start automatically
+                </div>
               )}
 
-              {reachedMaxRounds && room?.status === 'IN_PROGRESS' && (
-                <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-200">
-                  All {room.max_rounds} rounds complete! Finish the match to declare the champion.
+              {room?.status === 'IN_PROGRESS' && (
+                <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-200">
+                  Round {activeRound?.round_number ?? room.current_round} · next rounds start automatically
                 </div>
               )}
 

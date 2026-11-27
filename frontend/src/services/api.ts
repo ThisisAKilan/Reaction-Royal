@@ -15,7 +15,7 @@ export interface CreateRoomResult {
   host_token: string;
   joining_url: string;
   qr_url: string;
-  max_rounds: number;
+  duration_minutes: number;
   status: string;
   created_at: string;
 }
@@ -39,13 +39,15 @@ export async function fetchServerTime(): Promise<{ server_epoch_ms: number }> {
   return data;
 }
 
-export async function createRoom(maxRounds = 20): Promise<CreateRoomResult> {
-  const { data } = await apiClient.post<CreateRoomResult>('/api/rooms', { max_rounds: maxRounds });
+export async function createRoom(durationMinutes = 3): Promise<CreateRoomResult> {
+  const { data } = await apiClient.post<CreateRoomResult>('/api/rooms', { duration_minutes: durationMinutes });
   return data;
 }
 
-export async function fetchRoomDetails(roomId: string): Promise<RoomDetails> {
-  const { data } = await apiClient.get<RoomDetails>(`/api/rooms/${encodeURIComponent(roomId)}`);
+export async function fetchRoomDetails(roomId: string, hostToken = ''): Promise<RoomDetails> {
+  const { data } = await apiClient.get<RoomDetails>(`/api/rooms/${encodeURIComponent(roomId)}`, {
+    headers: hostToken ? { 'X-Host-Token': hostToken } : undefined,
+  });
   return data;
 }
 
@@ -63,15 +65,6 @@ export async function startMatch(roomId: string, hostToken: string): Promise<voi
     {},
     { headers: { 'X-Host-Token': hostToken } }
   );
-}
-
-export async function startNextRound(roomId: string, hostToken: string) {
-  const { data } = await apiClient.post(
-    `/api/rooms/${encodeURIComponent(roomId)}/rounds`,
-    {},
-    { headers: { 'X-Host-Token': hostToken } }
-  );
-  return data;
 }
 
 export async function endMatch(roomId: string, hostToken: string): Promise<MatchResults> {

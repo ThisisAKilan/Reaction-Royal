@@ -117,6 +117,7 @@ class ConnectionManager:
         room_id: str,
         payload: Dict[str, Any],
         target_roles: Optional[Set[str]] = None,
+        target_actor_ids: Optional[Set[str]] = None,
     ) -> None:
         """
         Publish room event to Redis Pub/Sub (for multi-instance fan-out) AND
@@ -124,6 +125,8 @@ class ConnectionManager:
         """
         if target_roles is not None:
             payload = {**payload, "_target_roles": list(target_roles)}
+        if target_actor_ids is not None:
+            payload = {**payload, "_target_actor_ids": list(target_actor_ids)}
 
         if redis_manager.client is not None and self._pubsub_task and not self._pubsub_task.done():
             await redis_manager.publish_room_event(room_id, payload)
@@ -132,9 +135,14 @@ class ConnectionManager:
 
     async def _deliver_local(self, room_id: str, payload: Dict[str, Any]) -> None:
         target_roles = payload.get("_target_roles")
+        target_actor_ids = payload.get("_target_actor_ids")
         clean_payload = payload
-        if "_target_roles" in payload:
-            clean_payload = {k: v for k, v in payload.items() if k != "_target_roles"}
+        if "_target_roles" in payload or "_target_actor_ids" in payload:
+            clean_payload = {
+                k: v
+                for k, v in payload.items()
+                if k not in {"_target_roles", "_target_actor_ids"}
+            }
 
         async with self._lock:
             conns = list(self._rooms.get(room_id, set()))
@@ -145,6 +153,8 @@ class ConnectionManager:
         async def _safe_send(c: ClientConnection) -> None:
             if target_roles and c.role not in target_roles:
                 return
+            if target_actor_ids and c.actor_id not in target_actor_ids:
+                return
             try:
                 await c.websocket.send_json(clean_payload)
             except Exception:
@@ -153,11 +163,12 @@ class ConnectionManager:
         await asyncio.gather(*[_safe_send(c) for c in conns], return_exceptions=True)
 
     async def send_to_player(self, room_id: str, match_player_id: str, payload: Dict[str, Any]) -> None:
-        async with self._lock:
-            conns = list(self._rooms.get(room_id, set()))
-        for conn in conns:
-            if conn.role == "player" and conn.actor_id == match_player_id:
-                await self.send_personal(conn, payload)
+        await self.broadcast_room(
+            room_id,
+            payload,
+            target_roles={"player"},
+            target_actor_ids={match_player_id},
+        )
 
 
 ws_manager = ConnectionManager()

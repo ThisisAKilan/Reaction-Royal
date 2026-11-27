@@ -37,10 +37,11 @@ class Match(Base):
     room_id: Mapped[str] = mapped_column(String(16), unique=True, index=True, nullable=False)
     host_session_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="LOBBY", nullable=False, index=True)
-    max_rounds: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
     current_round: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    deadline_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -57,10 +58,7 @@ class Match(Base):
         back_populates="match", cascade="all, delete-orphan"
     )
 
-    __table_args__ = (
-        CheckConstraint("max_rounds >= 1 AND max_rounds <= 20", name="ck_matches_max_rounds"),
-        CheckConstraint("current_round >= 0 AND current_round <= 20", name="ck_matches_current_round"),
-    )
+    __table_args__ = (CheckConstraint("duration_minutes >= 1", name="ck_matches_duration_minutes"),)
 
 
 class Player(Base):
@@ -133,7 +131,7 @@ class Round(Base):
 
     __table_args__ = (
         UniqueConstraint("match_id", "round_number", name="uq_match_round_number"),
-        CheckConstraint("round_number >= 1 AND round_number <= 20", name="ck_rounds_round_number"),
+        CheckConstraint("round_number >= 1", name="ck_rounds_round_number"),
     )
 
 
@@ -157,7 +155,7 @@ class RoundButton(Base):
         UniqueConstraint("round_id", "button_id", name="uq_round_button_id"),
         UniqueConstraint("round_id", "grid_position", name="uq_round_grid_position"),
         UniqueConstraint("round_id", "number", "colour", name="uq_round_number_colour"),
-        CheckConstraint("grid_position >= 0 AND grid_position < 30", name="ck_round_buttons_pos"),
+        CheckConstraint("grid_position >= 0 AND grid_position < 40", name="ck_round_buttons_pos"),
     )
 
 

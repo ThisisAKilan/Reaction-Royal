@@ -52,12 +52,11 @@ class Settings(BaseSettings):
         alias="CORS_ORIGINS",
     )
 
-    max_rounds_per_match: int = Field(default=20, alias="MAX_ROUNDS_PER_MATCH")
-    grid_size: int = Field(default=30, alias="GRID_SIZE")
     grid_min_number: int = Field(default=1, alias="GRID_MIN_NUMBER")
     grid_max_number: int = Field(default=99, alias="GRID_MAX_NUMBER")
     round_countdown_seconds: int = Field(default=3, alias="ROUND_COUNTDOWN_SECONDS")
     round_duration_seconds: int = Field(default=20, alias="ROUND_DURATION_SECONDS")
+    round_transition_seconds: int = Field(default=3, alias="ROUND_TRANSITION_SECONDS")
     room_ttl_seconds: int = Field(default=86400, alias="ROOM_TTL_SECONDS")
     max_username_length: int = Field(default=24, alias="MAX_USERNAME_LENGTH")
 

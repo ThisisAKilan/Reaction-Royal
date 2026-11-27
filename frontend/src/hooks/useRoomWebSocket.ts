@@ -19,6 +19,7 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
   const setLeaderboard = useGameStore((s) => s.setLeaderboard);
   const setLastRoundResults = useGameStore((s) => s.setLastRoundResults);
   const setPersonalResult = useGameStore((s) => s.setPersonalResult);
+  const setPersonalStanding = useGameStore((s) => s.setPersonalStanding);
   const setMatchResults = useGameStore((s) => s.setMatchResults);
   const setWsConnected = useGameStore((s) => s.setWsConnected);
   const setErrorMessage = useGameStore((s) => s.setErrorMessage);
@@ -44,6 +45,9 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
         if (role !== 'arena' && token) {
           const rec = await reconnectSession(roomId, role, token);
           setRoom(rec.room);
+          if (role === 'player') {
+            setPersonalStanding(rec.cumulative_score ?? 0, rec.rank ?? null);
+          }
           if (rec.personal_attempt) {
             setPersonalResult(rec.personal_attempt);
           }
@@ -100,7 +104,26 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
             case 'match_started': {
               const current = useGameStore.getState().room;
               if (current) {
-                setRoom({ ...current, status: 'IN_PROGRESS', started_at: data.started_at });
+                setRoom({
+                  ...current,
+                  status: 'IN_PROGRESS',
+                  started_at: data.started_at,
+                  deadline_at: data.deadline_at,
+                  deadline_epoch_ms: data.deadline_epoch_ms,
+                  duration_minutes: data.duration_minutes ?? current.duration_minutes,
+                });
+              }
+              break;
+            }
+
+            case 'match_timer': {
+              const current = useGameStore.getState().room;
+              if (current) {
+                setRoom({
+                  ...current,
+                  deadline_at: data.deadline_at,
+                  deadline_epoch_ms: data.deadline_epoch_ms,
+                });
               }
               break;
             }
@@ -162,6 +185,13 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
             case 'false_start_recorded':
             case 'player_result':
               setPersonalResult(data as never);
+              if (typeof data.cumulative_score === 'number') {
+                setPersonalStanding(data.cumulative_score, data.rank ?? null);
+              }
+              break;
+
+            case 'personal_standing':
+              setPersonalStanding(data.cumulative_score, data.rank ?? null);
               break;
 
             case 'answer_rejected':
@@ -186,6 +216,13 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
             case 'leaderboard_updated':
               if (Array.isArray(data.leaderboard)) {
                 setLeaderboard(data.leaderboard);
+                const playerId = useGameStore.getState().playerAuth?.matchPlayerId;
+                const standing = data.leaderboard.find((entry: { match_player_id: string }) =>
+                  entry.match_player_id === playerId
+                );
+                if (standing) {
+                  setPersonalStanding(standing.cumulative_score, standing.rank);
+                }
               }
               if (data.round_summary) {
                 const existing = useGameStore.getState().activeRound;
@@ -254,6 +291,7 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
     setLeaderboard,
     setLastRoundResults,
     setPersonalResult,
+    setPersonalStanding,
     setMatchResults,
     setWsConnected,
     setErrorMessage,

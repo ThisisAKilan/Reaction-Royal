@@ -69,11 +69,19 @@ async def create_room_endpoint(
         window_seconds=60,
         redis_client=redis_manager.client,
     )
-    return await match_service.create_room(db, max_rounds=payload.max_rounds)
+    return await match_service.create_room(db, duration_minutes=payload.duration_minutes)
 
 
 @router.get("/api/rooms/{room_id}", response_model=RoomDetailResponse)
-async def get_room_endpoint(room_id: str, db: AsyncSession = Depends(get_db)):
+async def get_room_endpoint(
+    room_id: str,
+    x_host_token: Optional[str] = Header(default=None, alias="X-Host-Token"),
+    db: AsyncSession = Depends(get_db),
+):
+    if x_host_token:
+        match = await match_service._get_match_by_room(db, room_id)
+        await match_service.verify_host_for_match(db, match, x_host_token)
+        return await match_service.get_room_details(db, room_id, include_full_leaderboard=True)
     return await match_service.get_room_details(db, room_id)
 
 
@@ -111,18 +119,14 @@ async def start_round_endpoint(
     room_id: str,
     authorization: Optional[str] = Header(default=None),
     x_host_token: Optional[str] = Header(default=None, alias="X-Host-Token"),
-    countdown_seconds: Optional[int] = Query(default=None, ge=0, le=10),
-    duration_seconds: Optional[int] = Query(default=None, ge=2, le=60),
     db: AsyncSession = Depends(get_db),
 ):
     token = _extract_bearer(authorization, x_host_token)
-    return await match_service.start_next_round(
-        db,
-        room_id,
-        token,
-        session_factory=db_session.AsyncSessionLocal,
-        countdown_seconds=countdown_seconds,
-        duration_seconds=duration_seconds,
+    match = await match_service._get_match_by_room(db, room_id)
+    await match_service.verify_host_for_match(db, match, token)
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Rounds start automatically after the host starts the match.",
     )
 
 
@@ -164,9 +168,15 @@ async def get_leaderboard_endpoint(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
     search: str = Query(default=""),
+    x_host_token: Optional[str] = Header(default=None, alias="X-Host-Token"),
     db: AsyncSession = Depends(get_db),
 ):
-    details = await match_service.get_room_details(db, room_id)
+    if x_host_token:
+        match = await match_service._get_match_by_room(db, room_id)
+        await match_service.verify_host_for_match(db, match, x_host_token)
+        details = await match_service.get_room_details(db, room_id, include_full_leaderboard=True)
+    else:
+        details = await match_service.get_room_details(db, room_id)
     entries = details["leaderboard"]
     if search.strip():
         q = search.strip().lower()
@@ -328,15 +338,9 @@ async def room_websocket(
                             raise HTTPException(status_code=403, detail="Only the host can start the match.")
                         await match_service.start_match(db, match.room_id, token)
                     elif event_type == "start_round":
-                        if role != "host":
-                            raise HTTPException(status_code=403, detail="Only the host can start a round.")
-                        await match_service.start_next_round(
-                            db,
-                            match.room_id,
-                            token,
-                            session_factory=db_session.AsyncSessionLocal,
-                            countdown_seconds=data.get("countdown_seconds"),
-                            duration_seconds=data.get("duration_seconds"),
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail="Rounds start automatically after the host starts the match.",
                         )
                     elif event_type == "end_match":
                         if role != "host":
@@ -406,13 +410,5 @@ async def room_websocket(
                             },
                         ),
                     )
-                    if lb:
-                        await ws_manager.broadcast_room(
-                            match.room_id,
-                            build_ws_event(
-                                "leaderboard_updated",
-                                match.room_id,
-                                match.id,
-                                data={"leaderboard": lb},
-                            ),
-                        )
+                    if lb and m_obj:
+                        await match_service.broadcast_leaderboard(m_obj, lb)

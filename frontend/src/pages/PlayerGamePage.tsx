@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Clock, Trophy, XCircle } from 'lucide-react';
 import { LeaderboardTable } from '../components/LeaderboardTable';
+import { MatchCountdown } from '../components/MatchCountdown';
 import { StatusBadge } from '../components/StatusBadge';
 import { TargetCard } from '../components/TargetCard';
-import { ThirtyButtonGrid } from '../components/ThirtyButtonGrid';
-import { useClockSync } from '../hooks/useClockSync';
+import { FortyButtonGrid } from '../components/FortyButtonGrid';
 import { useRoomWebSocket } from '../hooks/useRoomWebSocket';
 import { MainLayout } from '../layouts/MainLayout';
 import { apiClient } from '../services/api';
@@ -21,15 +21,17 @@ export function PlayerGamePage() {
   const activeRound = useGameStore((s) => s.activeRound);
   const leaderboard = useGameStore((s) => s.leaderboard);
   const personalResult = useGameStore((s) => s.personalResult);
+  const personalScore = useGameStore((s) => s.personalScore);
+  const personalRank = useGameStore((s) => s.personalRank);
   const clockOffsetMs = useGameStore((s) => s.clockOffsetMs);
   const wsConnected = useGameStore((s) => s.wsConnected);
   const errorMessage = useGameStore((s) => s.errorMessage);
   const setErrorMessage = useGameStore((s) => s.setErrorMessage);
   const setPersonalResult = useGameStore((s) => s.setPersonalResult);
+  const setPersonalStanding = useGameStore((s) => s.setPersonalStanding);
   const playerAuth = useGameStore((s) => s.playerAuth);
 
   const validAuth = playerAuth && playerAuth.roomId === roomId ? playerAuth : null;
-  useClockSync(!!validAuth);
   const { sendEvent } = useRoomWebSocket({
     roomId,
     role: 'player',
@@ -88,8 +90,8 @@ export function PlayerGamePage() {
   }
 
   const selfEntry = leaderboard.find((e) => e.match_player_id === validAuth.matchPlayerId);
-  const currentScore = selfEntry?.cumulative_score ?? personalResult?.cumulative_score ?? 0;
-  const currentRank = selfEntry?.rank ?? personalResult?.rank;
+  const currentScore = selfEntry?.cumulative_score ?? personalScore ?? personalResult?.cumulative_score ?? 0;
+  const currentRank = selfEntry?.rank ?? personalRank ?? personalResult?.rank;
 
   const syncedNowMs = nowMs + clockOffsetMs;
   const countdownRemaining =
@@ -134,6 +136,7 @@ export function PlayerGamePage() {
           { headers: { 'X-Player-Token': validAuth!.sessionToken } }
         );
         setPersonalResult(data);
+        setPersonalStanding(data.cumulative_score, data.rank ?? null);
       } catch {
         setSubmitting(false);
       }
@@ -167,6 +170,7 @@ export function PlayerGamePage() {
           { headers: { 'X-Player-Token': validAuth!.sessionToken } }
         );
         setPersonalResult(data);
+        setPersonalStanding(data.cumulative_score, data.rank ?? null);
       } catch (err: unknown) {
         const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
         setErrorMessage(detail || 'Submission failed.');
@@ -197,6 +201,15 @@ export function PlayerGamePage() {
             <button type="button" onClick={() => setErrorMessage(null)} className="text-xs underline ml-2">
               Close
             </button>
+          </div>
+        )}
+
+        {room?.status === 'IN_PROGRESS' && (
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-xs font-semibold text-slate-300">
+              Round {activeRound?.round_number ?? room.current_round}
+            </span>
+            <MatchCountdown compact />
           </div>
         )}
 
@@ -245,7 +258,7 @@ export function PlayerGamePage() {
               Round {activeRound.round_number} in Progress
             </h2>
             <p className="text-sm text-slate-300">
-              You joined mid-round. You start with <strong>0 points</strong> and will enter automatically when the host starts the next round!
+              You joined mid-round. You start with <strong>0 points</strong> and will enter automatically next round.
             </p>
           </div>
         )}
@@ -255,12 +268,14 @@ export function PlayerGamePage() {
           (!activeRound || activeRound.status === 'COMPLETED') &&
           !hasResultForActiveRound && (
             <div className="neon-card rounded-3xl p-6 text-center space-y-2">
-              <div className="text-xs font-bold uppercase tracking-widest text-cyan-300">
-                Round {room.current_round} / {room.max_rounds}
+              <div className="flex items-center justify-between gap-3">
+                <div className="text-xs font-bold uppercase tracking-widest text-cyan-300">
+                  Round {room.current_round} complete
+                </div>
               </div>
               <h2 className="font-display text-2xl font-bold text-white">Waiting for Next Round</h2>
               <p className="text-sm text-slate-300">
-                The host will start the next round shortly.
+                The next round starts automatically.
               </p>
             </div>
           )}
@@ -289,7 +304,7 @@ export function PlayerGamePage() {
             </div>
           )}
 
-        {/* Active 30-Button Visual Search Gameplay */}
+        {/* Active 40-Button Visual Search Gameplay */}
         {room?.status === 'IN_PROGRESS' &&
           activeRound &&
           isEligible &&
@@ -298,7 +313,7 @@ export function PlayerGamePage() {
             <div className="space-y-3 sm:space-y-4">
               <div className="flex items-center justify-between text-xs sm:text-sm font-semibold text-slate-300 px-1">
                 <span>
-                  Round <strong className="text-white">{activeRound.round_number}</strong> / {room.max_rounds}
+                  Round <strong className="text-white">{activeRound.round_number}</strong>
                 </span>
                 <span className="font-mono text-cyan-300">
                   {deadlineRemaining !== null ? `${deadlineRemaining.toFixed(1)}s left` : ''}
@@ -312,7 +327,7 @@ export function PlayerGamePage() {
               />
 
               {activeRound.grid_data && (
-                <ThirtyButtonGrid
+                <FortyButtonGrid
                   buttons={activeRound.grid_data}
                   disabled={submitting || hasResultForActiveRound}
                   selectedButtonId={selectedButtonId}
@@ -354,7 +369,7 @@ export function PlayerGamePage() {
                       : 'WRONG ANSWER'}
                   </div>
                   <div className="text-xs text-slate-300">
-                    Waiting for next round from host...
+                    Next round starts automatically...
                   </div>
                 </div>
               </div>
@@ -413,6 +428,7 @@ export function PlayerGamePage() {
           compact={true}
           showSearch={false}
           pageSize={10}
+          title={room?.status === 'FINISHED' ? 'Final Leaderboard' : 'Top 5 Leaderboard'}
         />
       </div>
     </MainLayout>

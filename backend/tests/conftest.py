@@ -14,6 +14,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 os.environ.setdefault("REDIS_URL", "memory://")
 os.environ.setdefault("ROUND_COUNTDOWN_SECONDS", "0")
 os.environ.setdefault("ROUND_DURATION_SECONDS", "10")
+os.environ.setdefault("ROUND_TRANSITION_SECONDS", "0")
 
 from app.database import session as db_session  # noqa: E402
 from app.database.session import Base, get_db  # noqa: E402

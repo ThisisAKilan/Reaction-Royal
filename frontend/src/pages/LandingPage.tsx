@@ -47,7 +47,7 @@ export function LandingPage() {
           <div className="lg:col-span-7 space-y-5">
             <div className="inline-flex items-center gap-2 rounded-full border border-cyan-400/30 bg-cyan-400/10 px-3.5 py-1 text-xs font-bold uppercase tracking-widest text-cyan-300">
               <Zap className="h-3.5 w-3.5" />
-              Real-Time 30-Button Visual Search
+              Real-Time 40-Button Visual Search
             </div>
             <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-white leading-[1.08]">
               Find the target.{' '}
@@ -59,7 +59,7 @@ export function LandingPage() {
             <p className="text-base sm:text-lg text-slate-300 max-w-2xl leading-relaxed">
               Reaction Royale turns any room into a live esports arena. Hosts launch a room with an
               instant QR code, players scan to join on their phones, and everyone races simultaneously
-              to locate the exact <strong className="text-white">colour + number</strong> tile out of 30 buttons.
+              to locate the exact <strong className="text-white">colour + number</strong> tile out of 40 buttons.
             </p>
 
             <div className="flex flex-col sm:flex-row gap-3 pt-1">
@@ -111,7 +111,7 @@ export function LandingPage() {
                 ))}
               </div>
               <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
-                <span>Live rounds: 30 randomized tiles</span>
+                <span>Live rounds: 40 randomized tiles</span>
                 <span className="text-amber-300 font-semibold">Up to +100 pts/round</span>
               </div>
             </div>
@@ -135,7 +135,7 @@ export function LandingPage() {
             </div>
             <h2 className="font-display text-lg font-bold text-white">2. Match Colour & Number</h2>
             <p className="text-sm text-slate-300">
-              Every player sees the exact same 30-button grid. Match <strong>both</strong> the target colour and number—you only get one tap per round!
+              Every player sees the exact same 40-button grid. Match <strong>both</strong> the target colour and number—you only get one tap per round!
             </p>
           </div>
           <div className="neon-card rounded-2xl p-5 space-y-2">
@@ -144,7 +144,7 @@ export function LandingPage() {
             </div>
             <h2 className="font-display text-lg font-bold text-white">3. Climb the Leaderboard</h2>
             <p className="text-sm text-slate-300">
-              Faster valid taps earn up to 100 points. Wrong taps or false starts cost -25 points. Compete across up to 20 rounds for the crown.
+              Faster valid taps earn up to 100 points. Wrong taps or false starts cost -25 points. Compete through automatic rounds until the match timer expires.
             </p>
           </div>
         </section>
@@ -158,7 +158,8 @@ export function LandingPage() {
             </h3>
             <ul className="space-y-2 text-sm text-slate-300">
               <li>• Individual competition—every player competes on the global leaderboard.</li>
-              <li>• Maximum 20 rounds per match, manually controlled by the host.</li>
+              <li>• The host chooses the match duration and can stop the match at any time.</li>
+              <li>• Rounds start automatically; players see the top five until the final results.</li>
               <li>• One attempt per round; false starts before the go signal incur -25 pts.</li>
               <li>• Late joiners enter at 0 pts and become eligible from the next round.</li>
               <li>• Cumulative score never drops below 0.</li>

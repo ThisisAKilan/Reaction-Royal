@@ -159,7 +159,7 @@ export function JoinRoomPage() {
             Quick Rules
           </div>
           <p>• Look at the target at the top (Colour + Number) when the round starts.</p>
-          <p>• Tap the matching button in the 30-button grid as fast as possible.</p>
+          <p>• Tap the matching button in the 40-button grid as fast as possible.</p>
           <p>• Only 1 tap per round. Wrong taps or false starts cost -25 pts.</p>
         </div>
       </div>

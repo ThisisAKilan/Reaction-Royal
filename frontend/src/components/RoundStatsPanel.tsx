@@ -13,7 +13,7 @@ export function RoundStatsPanel({ activeRound, lastRoundResults }: RoundStatsPan
   if (!summary) {
     return (
       <div className="neon-card rounded-2xl p-5 text-center text-sm text-slate-400">
-        No round started yet. Click <span className="text-cyan-300 font-semibold">START ROUND</span> when players are ready.
+        No round has started yet. Rounds begin automatically after the host starts the match.
       </div>
     );
   }

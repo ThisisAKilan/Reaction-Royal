@@ -1,14 +1,28 @@
-"""End-to-end API gameplay, round lifecycle, late joining, 20-round cap, and DB persistence tests."""
+"""End-to-end API gameplay, automatic progression, late joining, and DB persistence tests."""
+
+import asyncio
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
 
 from app.models.game import Match, PlayerRoundResult, Round
+from app.utils.time import utc_now
+
+
+async def wait_for_round(client, room_id, after_round=0):
+    for _ in range(300):
+        response = await client.get(f"/api/rooms/{room_id}")
+        active = response.json().get("active_round")
+        if active and active["round_number"] > after_round and active["status"] == "ACTIVE":
+            return active
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"Round after {after_round} did not start automatically")
 
 
 @pytest.mark.asyncio
 async def test_full_gameplay_rules_colour_number_mismatch_and_duplicates(client, test_db_engine):
-    room = (await client.post("/api/rooms", json={"max_rounds": 20})).json()
+    room = (await client.post("/api/rooms", json={"duration_minutes": 1})).json()
     rid, htok = room["room_id"], room["host_token"]
 
     p1 = (await client.post(f"/api/rooms/{rid}/join", json={"username": "Alice"})).json()
@@ -19,16 +33,12 @@ async def test_full_gameplay_rules_colour_number_mismatch_and_duplicates(client,
     unauth = await client.post(f"/api/rooms/{rid}/start", headers={"X-Host-Token": "wrong-token"})
     assert unauth.status_code == 403
 
-    assert (await client.post(f"/api/rooms/{rid}/start", headers={"X-Host-Token": htok})).status_code == 200
-
-    # Start Round 1 (countdown=0 so immediately ACTIVE)
-    r1 = (
-        await client.post(
-            f"/api/rooms/{rid}/rounds?countdown_seconds=0&duration_seconds=15",
-            headers={"X-Host-Token": htok},
-        )
-    ).json()
-    assert len(r1["grid_data"]) == 30
+    started = await client.post(f"/api/rooms/{rid}/start", headers={"X-Host-Token": htok})
+    assert started.status_code == 200
+    assert started.json()["duration_minutes"] == 1
+    assert started.json()["deadline_at"]
+    r1 = await wait_for_round(client, rid)
+    assert len(r1["grid_data"]) == 40
     target_num = r1["target_number"]
     target_col = r1["target_colour"]
 
@@ -92,13 +102,8 @@ async def test_full_gameplay_rules_colour_number_mismatch_and_duplicates(client,
     assert s3.json()["result_status"] == "FALSE_START"
     assert s3.json()["points"] == -25
 
-    # Round 2: LateDana IS now eligible!
-    r2 = (
-        await client.post(
-            f"/api/rooms/{rid}/rounds?countdown_seconds=0&duration_seconds=15",
-            headers={"X-Host-Token": htok},
-        )
-    ).json()
+    # Round 2 starts automatically and LateDana is eligible.
+    r2 = await wait_for_round(client, rid, after_round=1)
     assert late["match_player_id"] in r2["eligible_player_ids"]
     r2_target = next(
         b for b in r2["grid_data"] if b["number"] == r2["target_number"] and b["colour"] == r2["target_colour"]
@@ -111,10 +116,10 @@ async def test_full_gameplay_rules_colour_number_mismatch_and_duplicates(client,
     assert s_late.status_code == 200
     assert s_late.json()["points"] == 80
 
-    # Host ends match during active Round 2 -> Round 2 cancelled, Round 1 preserved!
+    # A host stop finalizes the active round and preserves all completed scores.
     end_res = (await client.post(f"/api/rooms/{rid}/end", headers={"X-Host-Token": htok})).json()
     assert end_res["status"] == "FINISHED"
-    assert end_res["total_rounds_completed"] == 1
+    assert end_res["total_rounds_completed"] == 2
     assert end_res["champion"]["username"] == "Alice"
     assert end_res["champion"]["cumulative_score"] == 100
 
@@ -123,28 +128,22 @@ async def test_full_gameplay_rules_colour_number_mismatch_and_duplicates(client,
         m = (await session.execute(select(Match).where(Match.room_id == rid))).scalar_one()
         assert m.status == "FINISHED"
         rounds = (await session.execute(select(Round).where(Round.match_id == m.id).order_by(Round.round_number))).scalars().all()
-        assert [r.status for r in rounds] == ["COMPLETED", "CANCELLED"]
-        cancelled_results = (
+        assert [r.status for r in rounds] == ["COMPLETED", "COMPLETED"]
+        second_round_results = (
             await session.execute(select(PlayerRoundResult).where(PlayerRoundResult.round_id == rounds[1].id))
         ).scalars().all()
-        assert len(cancelled_results) == 0
+        assert len(second_round_results) == 4
 
 
 @pytest.mark.asyncio
-async def test_max_20_rounds_limit_enforced(client):
-    room = (await client.post("/api/rooms", json={"max_rounds": 20})).json()
+async def test_match_can_progress_beyond_20_rounds_without_host_round_commands(client):
+    room = (await client.post("/api/rooms", json={"duration_minutes": 1})).json()
     rid, htok = room["room_id"], room["host_token"]
     p1 = (await client.post(f"/api/rooms/{rid}/join", json={"username": "Runner"})).json()
     await client.post(f"/api/rooms/{rid}/start", headers={"X-Host-Token": htok})
 
-    for idx in range(1, 21):
-        rnd = (
-            await client.post(
-                f"/api/rooms/{rid}/rounds?countdown_seconds=0&duration_seconds=10",
-                headers={"X-Host-Token": htok},
-            )
-        ).json()
-        assert rnd["round_number"] == idx
+    for idx in range(1, 22):
+        rnd = await wait_for_round(client, rid, after_round=idx - 1)
         target = next(
             b for b in rnd["grid_data"] if b["number"] == rnd["target_number"] and b["colour"] == rnd["target_colour"]
         )
@@ -154,9 +153,57 @@ async def test_max_20_rounds_limit_enforced(client):
             headers={"X-Player-Token": p1["session_token"]},
         )
 
-    # Round 21 must be rejected
-    r21 = await client.post(
-        f"/api/rooms/{rid}/rounds?countdown_seconds=0&duration_seconds=10",
-        headers={"X-Host-Token": htok},
-    )
-    assert r21.status_code == 409
+    details = (await client.get(f"/api/rooms/{rid}")).json()
+    assert details["current_round"] >= 21
+    assert (await client.post(f"/api/rooms/{rid}/rounds", headers={"X-Host-Token": htok})).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_active_player_api_hides_full_leaderboard_until_match_finishes(client):
+    room = (await client.post("/api/rooms", json={"duration_minutes": 1})).json()
+    rid, htok = room["room_id"], room["host_token"]
+    for index in range(7):
+        joined = await client.post(f"/api/rooms/{rid}/join", json={"username": f"Player{index}"})
+        assert joined.status_code == 201
+    await client.post(f"/api/rooms/{rid}/start", headers={"X-Host-Token": htok})
+
+    public_details = (await client.get(f"/api/rooms/{rid}")).json()
+    host_details = (
+        await client.get(f"/api/rooms/{rid}", headers={"X-Host-Token": htok})
+    ).json()
+    public_leaderboard = (await client.get(f"/api/rooms/{rid}/leaderboard")).json()
+    host_leaderboard = (
+        await client.get(f"/api/rooms/{rid}/leaderboard", headers={"X-Host-Token": htok})
+    ).json()
+
+    assert len(public_details["leaderboard"]) == 5
+    assert len(public_leaderboard["entries"]) == 5
+    assert len(host_details["leaderboard"]) == 7
+    assert len(host_leaderboard["entries"]) == 7
+    assert (await client.get(f"/api/rooms/{rid}/results")).status_code == 409
+
+    await client.post(f"/api/rooms/{rid}/end", headers={"X-Host-Token": htok})
+    final_details = (await client.get(f"/api/rooms/{rid}")).json()
+    final_results = (await client.get(f"/api/rooms/{rid}/results")).json()
+    assert len(final_details["leaderboard"]) == 7
+    assert len(final_results["leaderboard"]) == 7
+
+
+@pytest.mark.asyncio
+async def test_match_deadline_automatically_finishes_match(client, test_db_engine):
+    room = (await client.post("/api/rooms", json={"duration_minutes": 1})).json()
+    rid, htok = room["room_id"], room["host_token"]
+    await client.post(f"/api/rooms/{rid}/start", headers={"X-Host-Token": htok})
+    assert (await client.post(f"/api/rooms/{rid}/start", headers={"X-Host-Token": htok})).status_code == 409
+
+    async with test_db_engine() as db:
+        match = (await db.execute(select(Match).where(Match.room_id == rid))).scalar_one()
+        match.deadline_at = utc_now() + timedelta(seconds=0.25)
+        await db.commit()
+
+    for _ in range(200):
+        state = (await client.get(f"/api/rooms/{rid}")).json()
+        if state["status"] == "FINISHED":
+            break
+        await asyncio.sleep(0.01)
+    assert state["status"] == "FINISHED"

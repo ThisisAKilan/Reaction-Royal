@@ -105,14 +105,21 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             overflow = p1_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             assert overflow is True
 
-            # Host starts match & round 1
+            # Host starts the match; rounds proceed automatically.
             host_page.get_by_role("button", name="START MATCH").click()
-            host_page.get_by_role("button", name="START ROUND 1").click()
 
-            # Wait for target card & 30-button grid on mobile player
+            # Wait for target card & 40-button grid on mobile player
             p1_page.get_by_test_id("target-card").wait_for(timeout=8000)
             grid_buttons = p1_page.locator('[data-testid^="grid-button-"]')
-            assert grid_buttons.count() == 30
+            assert grid_buttons.count() == 40
+            grid = p1_page.get_by_test_id("forty-button-grid")
+            assert grid.evaluate("(el) => getComputedStyle(el).gridTemplateColumns.split(' ').length") == 5
+            assert grid.evaluate("(el) => getComputedStyle(el).gridTemplateRows.split(' ').length") == 8
+            assert p1_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth") is True
+            p1_page.set_viewport_size({"width": 1280, "height": 800})
+            assert grid.evaluate("(el) => getComputedStyle(el).gridTemplateColumns.split(' ').length") == 8
+            assert grid.evaluate("(el) => getComputedStyle(el).gridTemplateRows.split(' ').length") == 5
+            p1_page.set_viewport_size({"width": 390, "height": 844})
 
             # Read target colour & number from target card and click matching button
             target_text = p1_page.get_by_test_id("target-card").inner_text()

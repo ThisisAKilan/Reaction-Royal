@@ -8,11 +8,13 @@ from app.main import app
 
 def test_websocket_multiplayer_round_flow(test_db_engine):
     with TestClient(app) as tc:
-        room = tc.post("/api/rooms", json={"max_rounds": 10}).json()
+        room = tc.post("/api/rooms", json={"duration_minutes": 1}).json()
         rid, htok = room["room_id"], room["host_token"]
 
         p1 = tc.post(f"/api/rooms/{rid}/join", json={"username": "PlayerOne"}).json()
         p2 = tc.post(f"/api/rooms/{rid}/join", json={"username": "PlayerTwo"}).json()
+        for index in range(5):
+            tc.post(f"/api/rooms/{rid}/join", json={"username": f"Extra{index}"})
 
         with tc.websocket_connect(f"/ws/rooms/{rid}?role=host&token={htok}") as ws_host, \
              tc.websocket_connect(f"/ws/rooms/{rid}?role=player&token={p1['session_token']}") as ws_p1, \
@@ -34,9 +36,8 @@ def test_websocket_multiplayer_round_flow(test_db_engine):
             err_ev = ws_p1.receive_json()
             assert err_ev["type"] == "error"
 
-            # Host starts match & round 1 with countdown=0
+            # The host starts the match once; the first round starts automatically.
             ws_host.send_json({"type": "start_match", "data": {}})
-            ws_host.send_json({"type": "start_round", "data": {"countdown_seconds": 0, "duration_seconds": 10}})
 
             # Both players receive identical round_started grid
             def read_until(ws, expected_type):
@@ -51,7 +52,7 @@ def test_websocket_multiplayer_round_flow(test_db_engine):
             assert rs1["data"]["grid_data"] == rs2["data"]["grid_data"]
             assert rs1["data"]["target_number"] == rs2["data"]["target_number"]
             assert rs1["data"]["target_colour"] == rs2["data"]["target_colour"]
-            assert len(rs1["data"]["grid_data"]) == 30
+            assert len(rs1["data"]["grid_data"]) == 40
 
             # Player 1 submits correct button via WS
             target_btn = next(
@@ -71,6 +72,10 @@ def test_websocket_multiplayer_round_flow(test_db_engine):
             )
             accepted = read_until(ws_p1, "answer_accepted")
             assert accepted["data"]["points"] == 90
+            player_leaderboard = read_until(ws_p1, "leaderboard_updated")
+            host_leaderboard = read_until(ws_host, "leaderboard_updated")
+            assert len(player_leaderboard["data"]["leaderboard"]) == 5
+            assert len(host_leaderboard["data"]["leaderboard"]) == 7
 
             # Reconnect REST check restores personal attempt
             rec = tc.post(

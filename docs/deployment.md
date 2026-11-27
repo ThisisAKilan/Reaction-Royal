@@ -98,8 +98,8 @@ It must never contain `localhost`, `127.0.0.1`, or an HTTP protocol.
 2. Create a room and display its QR code.
 3. Join from at least two devices or networks using QR links or room IDs.
 4. Confirm both players appear in the lobby and that WebSocket status is connected.
-5. Host starts the match and a round.
-6. Verify both players receive exactly 30 buttons and the same target.
+5. Host selects a duration and starts the match once.
+6. Verify both players receive exactly 40 buttons and the same target, then confirm the next round starts automatically.
 7. Submit answers from both devices and verify server-updated scores and rankings.
 
 ## Production checklist

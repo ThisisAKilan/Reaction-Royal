@@ -9,6 +9,7 @@ interface LeaderboardTableProps {
   pageSize?: number;
   compact?: boolean;
   showSearch?: boolean;
+  title?: string;
 }
 
 export function LeaderboardTable({
@@ -17,6 +18,7 @@ export function LeaderboardTable({
   pageSize = 15,
   compact = false,
   showSearch = true,
+  title = 'Global Leaderboard',
 }: LeaderboardTableProps) {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -37,7 +39,7 @@ export function LeaderboardTable({
         <div>
           <h3 className="font-display text-lg font-bold text-white flex items-center gap-2">
             <Crown className="h-5 w-5 text-amber-400" />
-            Global Leaderboard
+            {title}
             <span className="text-xs font-mono font-semibold text-slate-400">
               ({entries.length})
             </span>
@@ -72,8 +74,8 @@ export function LeaderboardTable({
                 <th className="py-2 pr-3">Rank</th>
                 <th className="py-2 pr-3">Player</th>
                 <th className="py-2 pr-3 text-right">Score</th>
-                <th className="py-2 pr-3 text-right">Latest</th>
-                <th className="py-2 pr-3 text-right">Best</th>
+                {!compact && <th className="py-2 pr-3 text-right">Latest</th>}
+                {!compact && <th className="py-2 pr-3 text-right">Best</th>}
                 {!compact && <th className="py-2 pr-3 text-right">Avg</th>}
                 {!compact && <th className="py-2 pr-3 text-center">C / W / FS / NR</th>}
                 {!compact && <th className="py-2 text-center">Status</th>}
@@ -147,12 +149,16 @@ export function LeaderboardTable({
                         </span>
                       )}
                     </td>
-                    <td className="py-2.5 pr-3 text-right font-mono text-slate-200 whitespace-nowrap">
-                      {formatMs(row.latest_reaction_ms)}
-                    </td>
-                    <td className="py-2.5 pr-3 text-right font-mono text-emerald-300 whitespace-nowrap">
-                      {formatMs(row.best_reaction_ms)}
-                    </td>
+                    {!compact && (
+                      <td className="py-2.5 pr-3 text-right font-mono text-slate-200 whitespace-nowrap">
+                        {formatMs(row.latest_reaction_ms)}
+                      </td>
+                    )}
+                    {!compact && (
+                      <td className="py-2.5 pr-3 text-right font-mono text-emerald-300 whitespace-nowrap">
+                        {formatMs(row.best_reaction_ms)}
+                      </td>
+                    )}
                     {!compact && (
                       <td className="py-2.5 pr-3 text-right font-mono text-slate-300 whitespace-nowrap">
                         {formatMs(row.average_reaction_ms)}
