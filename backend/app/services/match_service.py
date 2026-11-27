@@ -498,36 +498,7 @@ async def start_match(db: AsyncSession, raw_room_id: str, host_token: str) -> di
             },
         )
     )
-    await db.flush()
-
-    # Persist the first playable round in the same transaction as the match start.
-    # This avoids leaving an IN_PROGRESS match waiting on a background task to create round 1.
-    _log_match_stage(
-        "ROUND_1_INITIALIZATION_STARTED",
-        match.room_id,
-        match.id,
-        1,
-        deadline_at=match.deadline_at.isoformat(),
-    )
-    try:
-        await start_next_round(
-            db,
-            match.room_id,
-            "",
-            session_factory=db_session.AsyncSessionLocal,
-            countdown_seconds=0,
-            automatic=True,
-        )
-    except Exception as exc:
-        _log_match_stage(
-            "ROUND_1_INITIALIZATION_FAILED",
-            match.room_id,
-            match.id,
-            1,
-            error_type=type(exc).__name__,
-        )
-        logger.exception("Round 1 initialization failed for room %s match %s", match.room_id, match.id)
-        raise
+    await db.commit()
 
     await ws_manager.broadcast_room(
         match.room_id,
@@ -574,6 +545,17 @@ async def start_match(db: AsyncSession, raw_room_id: str, host_token: str) -> di
     }
 
 
+async def start_first_round(db: AsyncSession, raw_room_id: str, host_token: str) -> dict:
+    return await start_next_round(
+        db,
+        raw_room_id,
+        host_token,
+        session_factory=db_session.AsyncSessionLocal,
+        countdown_seconds=0,
+        first_round_only=True,
+    )
+
+
 async def start_next_round(
     db: AsyncSession,
     raw_room_id: str,
@@ -582,6 +564,7 @@ async def start_next_round(
     countdown_seconds: Optional[int] = None,
     duration_seconds: Optional[int] = None,
     automatic: bool = False,
+    first_round_only: bool = False,
 ) -> dict:
     settings = get_settings()
     match = await _get_match_by_room(db, raw_room_id)
@@ -594,6 +577,8 @@ async def start_next_round(
 
     if match.status != "IN_PROGRESS":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The match is not accepting new rounds.")
+    if first_round_only and match.current_round != 0:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Round 1 has already been started.")
     if match.deadline_at is None or ensure_utc(match.deadline_at) <= utc_now():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The match deadline has passed.")
 
@@ -611,6 +596,15 @@ async def start_next_round(
     )
     players = players_res.scalars().all()
     eligible_ids = [p.id for p in players]
+
+    if match.current_round == 0:
+        _log_match_stage(
+            "ROUND_1_INITIALIZATION_STARTED",
+            match.room_id,
+            match.id,
+            1,
+            deadline_at=ensure_utc(match.deadline_at).isoformat(),
+        )
 
     puzzle = generate_round_puzzle(
         min_number=settings.grid_min_number,
@@ -684,6 +678,7 @@ async def start_next_round(
         )
     )
     await db.commit()
+    round_timers.notify_match(match.id)
 
     await redis_manager.set_round_eligibility(match.room_id, rnd.id, eligible_ids, settings.room_ttl_seconds)
     redis_state_saved = await redis_manager.set_room_state(
@@ -947,6 +942,18 @@ async def _coordinate_match_lifecycle(
                             )
                         ),
                     )
+                timeout = min(5.0, max(0.1, (deadline - now).total_seconds()))
+                try:
+                    await asyncio.wait_for(event.wait(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    async with session_factory() as db:
+                        match_res = await db.execute(select(Match).where(Match.id == match_id))
+                        current_match = match_res.scalar_one_or_none()
+                        if current_match and current_match.status == "IN_PROGRESS":
+                            await _broadcast_match_timer(current_match)
+                continue
+
+            if current_round == 0:
                 timeout = min(5.0, max(0.1, (deadline - now).total_seconds()))
                 try:
                     await asyncio.wait_for(event.wait(), timeout=timeout)

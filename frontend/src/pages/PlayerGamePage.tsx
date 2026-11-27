@@ -271,12 +271,16 @@ export function PlayerGamePage() {
             <div className="neon-card rounded-3xl p-6 text-center space-y-2">
               <div className="flex items-center justify-between gap-3">
                 <div className="text-xs font-bold uppercase tracking-widest text-cyan-300">
-                  Round {room.current_round} complete
+                  {room.current_round === 0 ? 'Match ready' : `Round ${room.current_round} complete`}
                 </div>
               </div>
-              <h2 className="font-display text-2xl font-bold text-white">Waiting for Next Round</h2>
+              <h2 className="font-display text-2xl font-bold text-white">
+                {room.current_round === 0 ? 'Waiting for Host to Start Round 1' : 'Waiting for Next Round'}
+              </h2>
               <p className="text-sm text-slate-300">
-                The next round starts automatically.
+                {room.current_round === 0
+                  ? 'The host will start the first round. All following rounds start automatically.'
+                  : 'The next round starts automatically.'}
               </p>
             </div>
           )}

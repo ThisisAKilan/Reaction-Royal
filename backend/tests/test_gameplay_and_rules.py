@@ -52,6 +52,7 @@ async def test_full_gameplay_rules_colour_number_mismatch_and_duplicates(client,
     assert started.status_code == 200
     assert started.json()["duration_minutes"] == 1
     assert started.json()["deadline_at"]
+    await client.post(f"/api/rooms/{rid}/rounds", headers={"X-Host-Token": htok})
     r1 = await wait_for_round(client, rid)
     assert len(r1["grid_data"]) == 40
     target_num = r1["target_number"]
@@ -151,7 +152,7 @@ async def test_full_gameplay_rules_colour_number_mismatch_and_duplicates(client,
 
 
 @pytest.mark.asyncio
-async def test_start_match_creates_first_playable_round_before_returning(client):
+async def test_host_starts_first_round_then_rounds_progress_automatically(client):
     room = (await client.post("/api/rooms", json={"duration_minutes": 1})).json()
     rid, htok = room["room_id"], room["host_token"]
     player = (
@@ -162,9 +163,29 @@ async def test_start_match_creates_first_playable_round_before_returning(client)
     assert started.status_code == 200
 
     details = (await client.get(f"/api/rooms/{rid}")).json()
-    active_round = details["active_round"]
     assert details["status"] == "IN_PROGRESS"
+    assert details["current_round"] == 0
+    assert details["active_round"] is None
+
+    reconnect = await client.post(
+        f"/api/rooms/{rid}/reconnect",
+        json={"role": "player", "token": player["session_token"]},
+    )
+    assert reconnect.status_code == 200
+    assert reconnect.json()["room"]["active_round"] is None
+
+    denied_start = await client.post(
+        f"/api/rooms/{rid}/rounds",
+        headers={"X-Host-Token": player["session_token"]},
+    )
+    assert denied_start.status_code == 403
+
+    host_start = await client.post(f"/api/rooms/{rid}/rounds", headers={"X-Host-Token": htok})
+    assert host_start.status_code == 201
+    active_round = host_start.json()
+    details = (await client.get(f"/api/rooms/{rid}")).json()
     assert details["current_round"] == 1
+    assert details["active_round"]["round_number"] == 1
     assert active_round["round_number"] == 1
     assert active_round["status"] == "ACTIVE"
     assert len(active_round["grid_data"]) == 40
@@ -178,7 +199,7 @@ async def test_start_match_creates_first_playable_round_before_returning(client)
     assert reconnect.json()["room"]["active_round"]["round_number"] == 1
     assert len(reconnect.json()["room"]["active_round"]["grid_data"]) == 40
 
-    duplicate_start = await client.post(f"/api/rooms/{rid}/start", headers={"X-Host-Token": htok})
+    duplicate_start = await client.post(f"/api/rooms/{rid}/rounds", headers={"X-Host-Token": htok})
     assert duplicate_start.status_code == 409
     assert (await client.get(f"/api/rooms/{rid}")).json()["current_round"] == 1
 
@@ -189,6 +210,7 @@ async def test_match_can_progress_beyond_20_rounds_without_host_round_commands(c
     rid, htok = room["room_id"], room["host_token"]
     p1 = (await client.post(f"/api/rooms/{rid}/join", json={"username": "Runner"})).json()
     await client.post(f"/api/rooms/{rid}/start", headers={"X-Host-Token": htok})
+    await client.post(f"/api/rooms/{rid}/rounds", headers={"X-Host-Token": htok})
 
     for idx in range(1, 22):
         rnd = await wait_for_round(client, rid, after_round=idx - 1)

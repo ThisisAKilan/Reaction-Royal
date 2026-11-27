@@ -51,8 +51,7 @@ def test_websocket_multiplayer_round_flow(test_db_engine):
             err_ev = ws_p1.receive_json()
             assert err_ev["type"] == "error"
 
-            # The host starts the match once; the first round starts automatically.
-            # Both players receive identical round_started grid
+            # The host starts the match, then explicitly starts Round 1.
             def read_until(ws, expected_type):
                 for _ in range(15):
                     msg = ws.receive_json()
@@ -66,6 +65,11 @@ def test_websocket_multiplayer_round_flow(test_db_engine):
                 return_value=True,
             ):
                 ws_host.send_json({"type": "start_match", "data": {}})
+                assert read_until(ws_p1, "match_started")["data"]["status"] == "IN_PROGRESS"
+                assert read_until(ws_p2, "match_started")["data"]["status"] == "IN_PROGRESS"
+                assert tc.get(f"/api/rooms/{rid}").json()["current_round"] == 0
+
+                ws_host.send_json({"type": "start_round", "data": {}})
                 rs1 = read_until(ws_p1, "round_started")
                 rs2 = read_until(ws_p2, "round_started")
             assert rs1["data"]["grid_data"] == rs2["data"]["grid_data"]

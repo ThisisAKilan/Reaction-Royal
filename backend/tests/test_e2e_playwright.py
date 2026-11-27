@@ -146,6 +146,11 @@ def test_full_browser_multiplayer_e2e(tmp_path):
                 timeout=3,
             ).status_code == 403
             assert httpx.post(
+                f"http://127.0.0.1:{backend_port}/api/rooms/{room_id}/rounds",
+                headers=player_host_headers,
+                timeout=3,
+            ).status_code == 403
+            assert httpx.post(
                 f"http://127.0.0.1:{backend_port}/api/rooms",
                 json={"duration_minutes": 3},
                 headers={"X-Host-Creation-Key": player_token},
@@ -156,11 +161,15 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             overflow = p1_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             assert overflow is True
 
-            # Host starts the match; rounds proceed automatically.
+            # Host starts the match, but must explicitly start the first round.
             host_page.get_by_role("button", name="START MATCH").click()
             host_page.get_by_text("IN_PROGRESS", exact=True).wait_for(timeout=5000)
+            p1_page.get_by_text("Waiting for Host to Start Round 1", exact=True).wait_for(timeout=5000)
+            assert p1_page.locator('[data-testid^="grid-button-"]').count() == 0
+
             host_page.reload()
             host_page.get_by_text("IN_PROGRESS", exact=True).wait_for(timeout=5000)
+            host_page.get_by_role("button", name="START ROUND 1").click()
             host_page.get_by_text(
                 "Round 1 · next rounds start automatically", exact=True
             ).wait_for(timeout=5000)

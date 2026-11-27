@@ -83,6 +83,14 @@ export async function startMatch(roomId: string, hostToken: string): Promise<Sta
   return data;
 }
 
+export async function startFirstRound(roomId: string, hostToken: string): Promise<void> {
+  await apiClient.post(
+    `/api/rooms/${encodeURIComponent(roomId)}/rounds`,
+    {},
+    { headers: { 'X-Host-Token': hostToken } }
+  );
+}
+
 export async function endMatch(roomId: string, hostToken: string): Promise<MatchResults> {
   const { data } = await apiClient.post<MatchResults>(
     `/api/rooms/${encodeURIComponent(roomId)}/end`,

@@ -19,7 +19,14 @@ import { RoundStatsPanel } from '../components/RoundStatsPanel';
 import { StatusBadge } from '../components/StatusBadge';
 import { useRoomWebSocket } from '../hooks/useRoomWebSocket';
 import { MainLayout } from '../layouts/MainLayout';
-import { endMatch, getQrImageUrl, reconnectSession, startMatch } from '../services/api';
+import {
+  endMatch,
+  fetchRoomDetails,
+  getQrImageUrl,
+  reconnectSession,
+  startFirstRound,
+  startMatch,
+} from '../services/api';
 import { useGameStore } from '../stores/useGameStore';
 import { exportLeaderboardCsv } from '../utils/format';
 
@@ -139,6 +146,11 @@ export function HostDashboardPage() {
         duration_minutes: started.duration_minutes,
       });
     }
+  }
+
+  async function handleStartFirstRound() {
+    await startFirstRound(roomId, hostToken);
+    setRoom(await fetchRoomDetails(roomId, hostToken));
   }
 
   if (effectiveHostAccess === 'checking') {
@@ -306,11 +318,29 @@ export function HostDashboardPage() {
 
               {room?.status === 'LOBBY' && (
                 <div className="rounded-xl border border-slate-700 bg-slate-900/70 px-4 py-2.5 text-xs font-semibold text-slate-300">
-                  {room.duration_minutes}-minute match · rounds start automatically
+                  {room.duration_minutes}-minute match · host starts Round 1, then rounds start automatically
                 </div>
               )}
 
-              {room?.status === 'IN_PROGRESS' && (
+              {room?.status === 'IN_PROGRESS' && room.current_round === 0 && (
+                <button
+                  type="button"
+                  disabled={!!busyAction}
+                  onClick={() => runHostAction('start_round', handleStartFirstRound)}
+                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 px-5 py-3 text-sm font-extrabold text-slate-950 shadow-lg hover:brightness-110 disabled:opacity-50"
+                >
+                  <Play className="h-4 w-4" />
+                  {busyAction === 'start_round' ? 'Starting...' : 'START ROUND 1'}
+                </button>
+              )}
+
+              {room?.status === 'IN_PROGRESS' && room.current_round === 0 && (
+                <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-200">
+                  Match timer is running · start Round 1 when ready
+                </div>
+              )}
+
+              {room?.status === 'IN_PROGRESS' && room.current_round > 0 && (
                 <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-200">
                   Round {activeRound?.round_number ?? room.current_round} · next rounds start automatically
                 </div>

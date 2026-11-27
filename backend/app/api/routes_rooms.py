@@ -148,12 +148,7 @@ async def start_round_endpoint(
     db: AsyncSession = Depends(get_db),
 ):
     token = _extract_bearer(authorization, x_host_token)
-    match = await match_service._get_match_by_room(db, room_id)
-    await match_service.verify_host_for_match(db, match, token)
-    raise HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
-        detail="Rounds start automatically after the host starts the match.",
-    )
+    return await match_service.start_first_round(db, room_id, token)
 
 
 @router.post("/api/rooms/{room_id}/rounds/submit")
@@ -382,10 +377,9 @@ async def room_websocket(
                             raise HTTPException(status_code=403, detail="Only the host can start the match.")
                         await match_service.start_match(db, match.room_id, token)
                     elif event_type == "start_round":
-                        raise HTTPException(
-                            status_code=status.HTTP_409_CONFLICT,
-                            detail="Rounds start automatically after the host starts the match.",
-                        )
+                        if role != "host":
+                            raise HTTPException(status_code=403, detail="Only the host can start the first round.")
+                        await match_service.start_first_round(db, match.room_id, token)
                     elif event_type == "end_match":
                         if role != "host":
                             raise HTTPException(status_code=403, detail="Only the host can end the match.")
