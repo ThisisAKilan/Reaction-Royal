@@ -34,6 +34,7 @@ export function HostDashboardPage() {
   const wsConnected = useGameStore((s) => s.wsConnected);
   const errorMessage = useGameStore((s) => s.errorMessage);
   const setErrorMessage = useGameStore((s) => s.setErrorMessage);
+  const setRoom = useGameStore((s) => s.setRoom);
   const hostAuth = useGameStore((s) => s.hostAuth);
 
   const hostToken = hostAuth?.roomId === roomId ? hostAuth.hostToken : '';
@@ -83,6 +84,21 @@ export function HostDashboardPage() {
       setErrorMessage(detail || `Failed to execute ${actionName}.`);
     } finally {
       setBusyAction(null);
+    }
+  }
+
+  async function handleStartMatch() {
+    const started = await startMatch(roomId, hostToken);
+    const currentRoom = useGameStore.getState().room;
+    if (currentRoom?.room_id === roomId) {
+      setRoom({
+        ...currentRoom,
+        status: started.status,
+        started_at: started.started_at,
+        deadline_at: started.deadline_at,
+        deadline_epoch_ms: Date.parse(started.deadline_at),
+        duration_minutes: started.duration_minutes,
+      });
     }
   }
 
@@ -228,7 +244,7 @@ export function HostDashboardPage() {
                 <button
                   type="button"
                   disabled={!!busyAction}
-                  onClick={() => runHostAction('start_match', () => startMatch(roomId, hostToken))}
+                  onClick={() => runHostAction('start_match', handleStartMatch)}
                   className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-500 px-5 py-3 text-sm font-extrabold text-slate-950 shadow-lg hover:brightness-110 disabled:opacity-50"
                 >
                   <Play className="h-4 w-4" />

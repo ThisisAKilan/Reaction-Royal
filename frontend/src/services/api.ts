@@ -34,6 +34,14 @@ export interface JoinRoomResult {
   waiting_for_next_round: boolean;
 }
 
+export interface StartMatchResult {
+  room_id: string;
+  status: string;
+  started_at: string;
+  deadline_at: string;
+  duration_minutes: number;
+}
+
 export async function fetchServerTime(): Promise<{ server_epoch_ms: number }> {
   const { data } = await apiClient.get('/api/time');
   return data;
@@ -59,12 +67,13 @@ export async function joinRoom(roomId: string, username: string): Promise<JoinRo
   return data;
 }
 
-export async function startMatch(roomId: string, hostToken: string): Promise<void> {
-  await apiClient.post(
+export async function startMatch(roomId: string, hostToken: string): Promise<StartMatchResult> {
+  const { data } = await apiClient.post<StartMatchResult>(
     `/api/rooms/${encodeURIComponent(roomId)}/start`,
     {},
     { headers: { 'X-Host-Token': hostToken } }
   );
+  return data;
 }
 
 export async function endMatch(roomId: string, hostToken: string): Promise<MatchResults> {

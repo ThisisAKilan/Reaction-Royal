@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { fetchRoomDetails, getWebSocketUrl, reconnectSession } from '../services/api';
 import { useGameStore } from '../stores/useGameStore';
-import { WSEventEnvelope } from '../types/game';
+import { RoomDetails, WSEventEnvelope } from '../types/game';
 
 interface UseRoomWebSocketOptions {
   roomId: string;
@@ -24,6 +24,41 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
   const setWsConnected = useGameStore((s) => s.setWsConnected);
   const setErrorMessage = useGameStore((s) => s.setErrorMessage);
 
+  function applyRoomSnapshot(snapshot: RoomDetails) {
+    const current = useGameStore.getState().room;
+    if (current?.match_id === snapshot.match_id) {
+      const statusOrder: Record<string, number> = {
+        LOBBY: 0,
+        IN_PROGRESS: 1,
+        FINISHING: 2,
+        FINISHED: 3,
+      };
+      if (
+        (statusOrder[snapshot.status] ?? 0) < (statusOrder[current.status] ?? 0) ||
+        snapshot.current_round < current.current_round
+      ) {
+        return;
+      }
+
+      const roundOrder: Record<string, number> = {
+        PREPARING: 0,
+        COUNTDOWN: 1,
+        ACTIVE: 2,
+        COMPLETED: 3,
+      };
+      if (
+        snapshot.status !== 'FINISHED' &&
+        snapshot.current_round === current.current_round &&
+        current.active_round &&
+        (roundOrder[snapshot.active_round?.status ?? ''] ?? -1) <
+          (roundOrder[current.active_round.status] ?? -1)
+      ) {
+        snapshot = { ...snapshot, active_round: current.active_round };
+      }
+    }
+    setRoom(snapshot);
+  }
+
   const sendEvent = useCallback((type: string, data: Record<string, unknown> = {}) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -44,7 +79,7 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
       try {
         if (role !== 'arena' && token) {
           const rec = await reconnectSession(roomId, role, token);
-          setRoom(rec.room);
+          applyRoomSnapshot(rec.room);
           if (role === 'player') {
             setPersonalStanding(rec.cumulative_score ?? 0, rec.rank ?? null);
           }
@@ -53,7 +88,7 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
           }
         } else {
           const details = await fetchRoomDetails(roomId);
-          setRoom(details);
+          applyRoomSnapshot(details);
         }
       } catch (err: unknown) {
         const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
@@ -95,7 +130,10 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
                     disconnected_participants:
                       (data.total_participants ?? current.total_participants) -
                       (data.connected_participants ?? current.connected_participants),
-                    status: data.match_status ?? current.status,
+                    status:
+                      current.status !== 'LOBBY' && data.match_status === 'LOBBY'
+                        ? current.status
+                        : data.match_status ?? current.status,
                   });
                 }
               }
@@ -112,6 +150,8 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
                   deadline_epoch_ms: data.deadline_epoch_ms,
                   duration_minutes: data.duration_minutes ?? current.duration_minutes,
                 });
+              } else {
+                void hydrateState();
               }
               break;
             }
@@ -148,9 +188,12 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
               if (current) {
                 setRoom({
                   ...current,
+                  status: 'IN_PROGRESS',
                   current_round: data.round_number,
                   active_round: nextRound,
                 });
+              } else {
+                void hydrateState();
               }
               break;
             }
@@ -174,9 +217,12 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
               if (current) {
                 setRoom({
                   ...current,
+                  status: 'IN_PROGRESS',
                   current_round: data.round_number,
                   active_round: startedRound,
                 });
+              } else {
+                void hydrateState();
               }
               break;
             }

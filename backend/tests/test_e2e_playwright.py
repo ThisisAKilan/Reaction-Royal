@@ -107,6 +107,7 @@ def test_full_browser_multiplayer_e2e(tmp_path):
 
             # Host starts the match; rounds proceed automatically.
             host_page.get_by_role("button", name="START MATCH").click()
+            host_page.get_by_text("IN_PROGRESS", exact=True).wait_for(timeout=5000)
 
             # Wait for target card & 40-button grid on mobile player
             p1_page.get_by_test_id("target-card").wait_for(timeout=8000)
