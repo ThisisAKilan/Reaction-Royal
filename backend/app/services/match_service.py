@@ -451,19 +451,17 @@ async def start_match(db: AsyncSession, raw_room_id: str, host_token: str) -> di
             },
         )
     )
-    await db.commit()
+    await db.flush()
 
-    await redis_manager.set_room_state(
+    # Persist the first playable round in the same transaction as the match start.
+    # This avoids leaving an IN_PROGRESS match waiting on a background task to create round 1.
+    await start_next_round(
+        db,
         match.room_id,
-        {
-            "match_id": match.id,
-            "room_id": match.room_id,
-            "status": match.status,
-            "duration_minutes": match.duration_minutes,
-            "current_round": match.current_round,
-            "deadline_at": match.deadline_at.isoformat(),
-        },
-        ttl_seconds=get_settings().room_ttl_seconds,
+        "",
+        session_factory=db_session.AsyncSessionLocal,
+        countdown_seconds=0,
+        automatic=True,
     )
 
     await ws_manager.broadcast_room(
@@ -1258,6 +1256,9 @@ async def compute_leaderboard(db: AsyncSession, match: Match) -> List[dict]:
     players = players_res.scalars().all()
     if not players:
         return []
+    presence = await redis_manager.get_presence_states(
+        match.room_id, [f"player:{player.id}" for player in players]
+    )
 
     results_res = await db.execute(
         select(PlayerRoundResult, Round.round_number, Round.status)
@@ -1301,7 +1302,13 @@ async def compute_leaderboard(db: AsyncSession, match: Match) -> List[dict]:
                 false_start_count=sum(1 for pr, _, _ in attempts if pr.result_status == "FALSE_START"),
                 no_response_count=sum(1 for pr, _, _ in attempts if pr.result_status == "NO_RESPONSE"),
                 completed_rounds=completed_count,
-                connection_status=mp.connection_status,
+                connection_status=(
+                    "CONNECTED"
+                    if presence is not None and presence.get(f"player:{mp.id}", False)
+                    else "DISCONNECTED"
+                    if presence is not None
+                    else mp.connection_status
+                ),
                 joined_at=ensure_utc(mp.joined_at),
                 latest_points_delta=latest_pr.points if latest_pr else 0,
             )

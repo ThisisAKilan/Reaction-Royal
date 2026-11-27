@@ -241,9 +241,6 @@ async def room_websocket(
             elif role == "player":
                 mp = await match_service.authenticate_player_for_match(db, match, token)
                 actor_id = mp.id
-                mp.connection_status = "CONNECTED"
-                mp.last_seen_at = utc_now()
-                await db.commit()
         except HTTPException as exc:
             await websocket.close(code=4401, reason=str(exc.detail))
             return
@@ -256,6 +253,19 @@ async def room_websocket(
         match_id=match.id,
     )
     await ws_manager.connect(conn)
+
+    if role == "player":
+        try:
+            async with db_session.AsyncSessionLocal() as db:
+                mp_res = await db.execute(select(MatchPlayer).where(MatchPlayer.id == actor_id))
+                mp = mp_res.scalar_one_or_none()
+                if mp:
+                    mp.connection_status = "CONNECTED"
+                    mp.last_seen_at = utc_now()
+                    await db.commit()
+        except Exception:
+            await ws_manager.disconnect(conn)
+            raise
 
     # Notify room if a player reconnected / connected
     if role == "player":
@@ -299,6 +309,8 @@ async def room_websocket(
             data = msg.get("data") or {}
 
             if event_type == "ping":
+                if role == "player":
+                    await ws_manager.refresh_presence(conn)
                 await ws_manager.send_personal(
                     conn,
                     build_ws_event(
@@ -382,7 +394,9 @@ async def room_websocket(
         pass
     finally:
         await ws_manager.disconnect(conn)
-        if role == "player":
+        if role == "player" and not await ws_manager.actor_is_connected(
+            match.room_id, "player", actor_id
+        ):
             async with db_session.AsyncSessionLocal() as db:
                 mp_res = await db.execute(select(MatchPlayer).where(MatchPlayer.id == actor_id))
                 mp = mp_res.scalar_one_or_none()

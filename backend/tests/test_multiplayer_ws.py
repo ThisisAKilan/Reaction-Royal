@@ -83,3 +83,26 @@ def test_websocket_multiplayer_round_flow(test_db_engine):
                 json={"role": "player", "token": p1["session_token"]},
             ).json()
             assert rec["personal_attempt"]["points"] == 90
+
+
+def test_replaced_player_websocket_keeps_player_connected(test_db_engine):
+    with TestClient(app) as tc:
+        room = tc.post("/api/rooms", json={"duration_minutes": 1}).json()
+        rid, host_token = room["room_id"], room["host_token"]
+        player = tc.post(f"/api/rooms/{rid}/join", json={"username": "ReconnectPlayer"}).json()
+        player_ws_url = f"/ws/rooms/{rid}?role=player&token={player['session_token']}"
+
+        with tc.websocket_connect(player_ws_url) as old_ws:
+            with tc.websocket_connect(player_ws_url):
+                old_ws.close()
+                host_details = tc.get(
+                    f"/api/rooms/{rid}", headers={"X-Host-Token": host_token}
+                ).json()
+                assert host_details["connected_participants"] == 1
+                assert host_details["leaderboard"][0]["connection_status"] == "CONNECTED"
+
+        host_details = tc.get(
+            f"/api/rooms/{rid}", headers={"X-Host-Token": host_token}
+        ).json()
+        assert host_details["connected_participants"] == 0
+        assert host_details["leaderboard"][0]["connection_status"] == "DISCONNECTED"

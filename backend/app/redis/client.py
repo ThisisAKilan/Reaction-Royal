@@ -125,18 +125,43 @@ class RedisManager:
         except Exception as exc:
             logger.warning("Failed to update leaderboard in Redis: %s", exc)
 
-    async def set_presence(self, room_id: str, actor_id: str, connected: bool) -> None:
+    async def set_presence(
+        self,
+        room_id: str,
+        actor_id: str,
+        connected: bool,
+        connection_id: str,
+    ) -> None:
         if not self.client:
             return
         try:
-            key = f"rr:room:{room_id}:presence"
+            key = f"rr:room:{room_id}:presence:{actor_id}"
             if connected:
-                await self.client.sadd(key, actor_id)
-                await self.client.expire(key, 86400)
+                await self.client.sadd(key, connection_id)
+                await self.client.expire(key, 90)
             else:
-                await self.client.srem(key, actor_id)
-        except Exception:
-            pass
+                await self.client.srem(key, connection_id)
+                if await self.client.scard(key) == 0:
+                    await self.client.delete(key)
+        except Exception as exc:
+            logger.warning("Failed to update WebSocket presence for room %s: %s", room_id, exc)
+
+    async def get_presence_states(
+        self, room_id: str, actor_ids: list[str]
+    ) -> Optional[Dict[str, bool]]:
+        if not self.client:
+            return None
+        if not actor_ids:
+            return {}
+        try:
+            pipe = self.client.pipeline(transaction=False)
+            for actor_id in actor_ids:
+                pipe.scard(f"rr:room:{room_id}:presence:{actor_id}")
+            counts = await pipe.execute()
+            return {actor_id: bool(count) for actor_id, count in zip(actor_ids, counts)}
+        except Exception as exc:
+            logger.warning("Failed to read WebSocket presence for room %s: %s", room_id, exc)
+            return None
 
     async def cleanup_room(self, room_id: str) -> None:
         if not self.client:

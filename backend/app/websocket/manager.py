@@ -48,6 +48,7 @@ class ClientConnection:
     role: str  # "host" | "player" | "arena"
     actor_id: str  # match_player_id or host_session_id or arena_id
     match_id: str
+    connection_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     event_timestamps: list[float] = field(default_factory=list)
 
     def allow_event(self, max_per_second: int = 20) -> bool:
@@ -95,16 +96,38 @@ class ConnectionManager:
         await conn.websocket.accept()
         async with self._lock:
             self._rooms.setdefault(conn.room_id, set()).add(conn)
-        await redis_manager.set_presence(conn.room_id, f"{conn.role}:{conn.actor_id}", True)
+        await redis_manager.set_presence(
+            conn.room_id, f"{conn.role}:{conn.actor_id}", True, conn.connection_id
+        )
 
     async def disconnect(self, conn: ClientConnection) -> None:
+        removed = False
         async with self._lock:
             conns = self._rooms.get(conn.room_id)
             if conns and conn in conns:
                 conns.discard(conn)
+                removed = True
                 if not conns:
                     self._rooms.pop(conn.room_id, None)
-        await redis_manager.set_presence(conn.room_id, f"{conn.role}:{conn.actor_id}", False)
+        if removed:
+            await redis_manager.set_presence(
+                conn.room_id, f"{conn.role}:{conn.actor_id}", False, conn.connection_id
+            )
+
+    async def actor_is_connected(self, room_id: str, role: str, actor_id: str) -> bool:
+        async with self._lock:
+            if any(
+                conn.role == role and conn.actor_id == actor_id
+                for conn in self._rooms.get(room_id, set())
+            ):
+                return True
+        presence = await redis_manager.get_presence_states(room_id, [f"{role}:{actor_id}"])
+        return bool(presence and presence.get(f"{role}:{actor_id}"))
+
+    async def refresh_presence(self, conn: ClientConnection) -> None:
+        await redis_manager.set_presence(
+            conn.room_id, f"{conn.role}:{conn.actor_id}", True, conn.connection_id
+        )
 
     async def send_personal(self, conn: ClientConnection, payload: Dict[str, Any]) -> None:
         try:
