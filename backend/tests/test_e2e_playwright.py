@@ -104,6 +104,11 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             host_page = host_ctx.new_page()
             host_page.goto(f"http://127.0.0.1:{frontend_port}/")
             host_page.get_by_role("button", name="Create Competition").first.click()
+            host_page.get_by_label("Host Creation Key").fill("random-wrong-key")
+            host_page.get_by_role("button", name="Launch Room & Generate QR").click()
+            host_page.get_by_text("A valid host creation key is required.").wait_for(timeout=5000)
+            assert "/host/" not in host_page.url
+
             host_page.get_by_label("Host Creation Key").fill(
                 "test-e2e-host-creation-key-long-enough-0001"
             )
@@ -204,6 +209,7 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             p1_page.get_by_text("Competition Finished!", exact=True).wait_for(timeout=5000)
             host_page.get_by_role("button", name="View Final Champion").click()
             host_page.wait_for_url(f"**/results/{room_id}")
+            host_page.get_by_text("MobileAce", exact=True).first.wait_for(timeout=5000)
             assert "MobileAce" in host_page.content()
 
             browser.close()
