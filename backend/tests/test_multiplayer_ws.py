@@ -1,13 +1,19 @@
 """WebSocket multiplayer, authorization, clock ping/pong, and reconnection tests."""
 
+import os
+from unittest.mock import AsyncMock, patch
+
 import pytest
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from app.main import app
 
+TEST_HOST_CREATION_KEY = os.environ["HOST_CREATION_KEY"]
+
 
 def test_websocket_multiplayer_round_flow(test_db_engine):
-    with TestClient(app) as tc:
+    with TestClient(app, headers={"X-Host-Creation-Key": TEST_HOST_CREATION_KEY}) as tc:
         room = tc.post("/api/rooms", json={"duration_minutes": 1}).json()
         rid, htok = room["room_id"], room["host_token"]
 
@@ -15,6 +21,12 @@ def test_websocket_multiplayer_round_flow(test_db_engine):
         p2 = tc.post(f"/api/rooms/{rid}/join", json={"username": "PlayerTwo"}).json()
         for index in range(5):
             tc.post(f"/api/rooms/{rid}/join", json={"username": f"Extra{index}"})
+
+        with pytest.raises(WebSocketDisconnect):
+            with tc.websocket_connect(
+                f"/ws/rooms/{rid}?role=host&token={p1['session_token']}"
+            ):
+                pass
 
         with tc.websocket_connect(f"/ws/rooms/{rid}?role=host&token={htok}") as ws_host, \
              tc.websocket_connect(f"/ws/rooms/{rid}?role=player&token={p1['session_token']}") as ws_p1, \
@@ -35,10 +47,11 @@ def test_websocket_multiplayer_round_flow(test_db_engine):
             ws_p1.send_json({"type": "start_match", "data": {}})
             err_ev = ws_p1.receive_json()
             assert err_ev["type"] == "error"
+            ws_p1.send_json({"type": "end_match", "data": {}})
+            err_ev = ws_p1.receive_json()
+            assert err_ev["type"] == "error"
 
             # The host starts the match once; the first round starts automatically.
-            ws_host.send_json({"type": "start_match", "data": {}})
-
             # Both players receive identical round_started grid
             def read_until(ws, expected_type):
                 for _ in range(15):
@@ -47,8 +60,14 @@ def test_websocket_multiplayer_round_flow(test_db_engine):
                         return msg
                 raise AssertionError(f"Did not receive {expected_type}")
 
-            rs1 = read_until(ws_p1, "round_started")
-            rs2 = read_until(ws_p2, "round_started")
+            with patch(
+                "app.websocket.manager.redis_manager.publish_room_event",
+                new_callable=AsyncMock,
+                return_value=True,
+            ):
+                ws_host.send_json({"type": "start_match", "data": {}})
+                rs1 = read_until(ws_p1, "round_started")
+                rs2 = read_until(ws_p2, "round_started")
             assert rs1["data"]["grid_data"] == rs2["data"]["grid_data"]
             assert rs1["data"]["target_number"] == rs2["data"]["target_number"]
             assert rs1["data"]["target_colour"] == rs2["data"]["target_colour"]
@@ -86,7 +105,7 @@ def test_websocket_multiplayer_round_flow(test_db_engine):
 
 
 def test_replaced_player_websocket_keeps_player_connected(test_db_engine):
-    with TestClient(app) as tc:
+    with TestClient(app, headers={"X-Host-Creation-Key": TEST_HOST_CREATION_KEY}) as tc:
         room = tc.post("/api/rooms", json={"duration_minutes": 1}).json()
         rid, host_token = room["room_id"], room["host_token"]
         player = tc.post(f"/api/rooms/{rid}/join", json={"username": "ReconnectPlayer"}).json()

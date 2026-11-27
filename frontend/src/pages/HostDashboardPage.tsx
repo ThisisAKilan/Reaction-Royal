@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import {
   Check,
   Copy,
@@ -19,7 +19,7 @@ import { RoundStatsPanel } from '../components/RoundStatsPanel';
 import { StatusBadge } from '../components/StatusBadge';
 import { useRoomWebSocket } from '../hooks/useRoomWebSocket';
 import { MainLayout } from '../layouts/MainLayout';
-import { endMatch, getQrImageUrl, startMatch } from '../services/api';
+import { endMatch, getQrImageUrl, reconnectSession, startMatch } from '../services/api';
 import { useGameStore } from '../stores/useGameStore';
 import { exportLeaderboardCsv } from '../utils/format';
 
@@ -36,9 +36,48 @@ export function HostDashboardPage() {
   const setErrorMessage = useGameStore((s) => s.setErrorMessage);
   const setRoom = useGameStore((s) => s.setRoom);
   const hostAuth = useGameStore((s) => s.hostAuth);
+  const playerAuth = useGameStore((s) => s.playerAuth);
 
   const hostToken = hostAuth?.roomId === roomId ? hostAuth.hostToken : '';
-  useRoomWebSocket({ roomId, role: 'host', token: hostToken });
+  const [hostAccess, setHostAccess] = useState<'checking' | 'authorized' | 'denied'>(
+    hostToken ? 'checking' : 'denied'
+  );
+  const effectiveHostAccess = hostToken ? hostAccess : 'denied';
+
+  useEffect(() => {
+    let active = true;
+    if (!hostToken) {
+      setHostAccess('denied');
+      return () => {
+        active = false;
+      };
+    }
+
+    setHostAccess('checking');
+    reconnectSession(roomId, 'host', hostToken)
+      .then((session) => {
+        if (session.role !== 'host' || session.room?.room_id !== roomId) {
+          throw new Error('Host authorization does not match this room.');
+        }
+        if (active) {
+          setRoom(session.room);
+          setHostAccess('authorized');
+        }
+      })
+      .catch(() => {
+        if (active) setHostAccess('denied');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [hostToken, roomId, setRoom]);
+
+  useRoomWebSocket({
+    roomId,
+    role: 'host',
+    token: effectiveHostAccess === 'authorized' ? hostToken : '',
+  });
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -102,20 +141,33 @@ export function HostDashboardPage() {
     }
   }
 
-  if (!hostToken) {
+  if (effectiveHostAccess === 'checking') {
+    return (
+      <MainLayout maxWidthClass="max-w-xl">
+        <div className="neon-card rounded-3xl p-6 text-center mt-8 text-slate-300">
+          Verifying host authorization...
+        </div>
+      </MainLayout>
+    );
+  }
+
+  if (effectiveHostAccess === 'denied') {
+    if (playerAuth?.roomId === roomId) {
+      return <Navigate to={`/player/${encodeURIComponent(roomId)}`} replace />;
+    }
     return (
       <MainLayout maxWidthClass="max-w-xl">
         <div className="neon-card rounded-3xl p-6 text-center space-y-4 mt-8">
-          <h1 className="font-display text-2xl font-bold text-white">Host Authorization Missing</h1>
+          <h1 className="font-display text-2xl font-bold text-white">Access Denied</h1>
           <p className="text-sm text-slate-300">
-            No host session token found for room <span className="font-mono text-cyan-300">{roomId}</span> in this browser.
+            A valid host session for room <span className="font-mono text-cyan-300">{roomId}</span> is required.
           </p>
           <button
             type="button"
-            onClick={() => navigate('/host')}
+            onClick={() => navigate('/')}
             className="rounded-xl bg-purple-600 hover:bg-purple-500 px-5 py-2.5 text-sm font-bold text-white"
           >
-            Create a New Competition
+            Return Home
           </button>
         </div>
       </MainLayout>

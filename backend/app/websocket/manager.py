@@ -178,8 +178,7 @@ class ConnectionManager:
         target_actor_ids: Optional[Set[str]] = None,
     ) -> None:
         """
-        Publish to Redis for multi-instance fan-out and fall back to local delivery
-        when publishing or the local subscription is not ready.
+        Publish to Redis for multi-instance fan-out and always deliver locally.
         """
         if target_roles is not None:
             payload = {**payload, "_target_roles": list(target_roles)}
@@ -192,11 +191,8 @@ class ConnectionManager:
             and not self._pubsub_task.done()
         )
         if pubsub_active:
-            published = await redis_manager.publish_room_event(room_id, payload)
-        else:
-            published = False
-        if not pubsub_active or not published or not self._pubsub_ready.is_set():
-            await self._deliver_local(room_id, payload)
+            await redis_manager.publish_room_event(room_id, payload)
+        await self._deliver_local(room_id, payload)
 
     async def _deliver_local(self, room_id: str, payload: Dict[str, Any]) -> None:
         target_roles = payload.get("_target_roles")

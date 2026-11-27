@@ -6,7 +6,7 @@
 |---|---|---|---|
 | `GET` | `/api/health` | Public | Health check for database and Redis connectivity |
 | `GET` | `/api/time` | Public | Server UTC epoch milliseconds for clock synchronization |
-| `POST` | `/api/rooms` | Public | Create a room with `duration_minutes` (1–120; defaults to 3) |
+| `POST` | `/api/rooms` | `X-Host-Creation-Key` | Create a room with `duration_minutes` (1–120; defaults to 3); server returns the room-scoped host token |
 | `GET` | `/api/rooms/{room_id}` | Public / `X-Host-Token` | Fetch state; players receive at most five live leaderboard rows, hosts receive all |
 | `POST` | `/api/rooms/{room_id}/join` | Public | Validate username and create signed player session |
 | `POST` | `/api/rooms/{room_id}/start` | `X-Host-Token` | Transition room from `LOBBY` to `IN_PROGRESS` |
@@ -35,3 +35,5 @@ All envelopes include `event_id`, `event_version` (`"1.0"`), `type`, `room_id`, 
 - `round_results` (host only), role-limited `leaderboard_updated`, `match_finished`, `error`, `pong`
 
 The host chooses a match duration (1, 2, 3, 5, 10, 15, or custom minutes) when creating the room. The backend sets a fixed UTC deadline at match start, starts rounds automatically, and caps the final round at that deadline. Players receive only rank, name, and score for the top five during play; the complete leaderboard is sent only after `match_finished`.
+
+The host creation key is a server-side secret configured as `HOST_CREATION_KEY`. Do not expose it in frontend build variables; trusted hosts enter it on the room-creation page. All subsequent host operations use the room-scoped `X-Host-Token`.

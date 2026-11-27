@@ -182,6 +182,7 @@ export function PlayerGamePage() {
   return (
     <MainLayout
       maxWidthClass="max-w-4xl"
+      brandTo={`/player/${encodeURIComponent(roomId)}`}
       headerRight={
         <div className="flex items-center gap-2 sm:gap-3">
           <div className="text-right leading-tight">

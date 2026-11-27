@@ -32,6 +32,21 @@ async def test_full_gameplay_rules_colour_number_mismatch_and_duplicates(client,
     # Unauthorized start rejected
     unauth = await client.post(f"/api/rooms/{rid}/start", headers={"X-Host-Token": "wrong-token"})
     assert unauth.status_code == 403
+    player_start = await client.post(
+        f"/api/rooms/{rid}/start",
+        headers={"X-Host-Token": p1["session_token"]},
+    )
+    player_end = await client.post(
+        f"/api/rooms/{rid}/end",
+        headers={"X-Host-Token": p1["session_token"]},
+    )
+    player_host_view = await client.get(
+        f"/api/rooms/{rid}",
+        headers={"X-Host-Token": p1["session_token"]},
+    )
+    assert player_start.status_code == 403
+    assert player_end.status_code == 403
+    assert player_host_view.status_code == 403
 
     started = await client.post(f"/api/rooms/{rid}/start", headers={"X-Host-Token": htok})
     assert started.status_code == 200

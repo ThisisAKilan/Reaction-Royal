@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 from typing import Optional
 
@@ -59,6 +60,7 @@ def _extract_bearer(authorization: Optional[str], fallback_header: Optional[str]
 async def create_room_endpoint(
     payload: CreateRoomRequest,
     request: Request,
+    x_host_creation_key: Optional[str] = Header(default=None, alias="X-Host-Creation-Key"),
     db: AsyncSession = Depends(get_db),
 ):
     client_ip = request.client.host if request.client else "unknown"
@@ -69,6 +71,19 @@ async def create_room_endpoint(
         window_seconds=60,
         redis_client=redis_manager.client,
     )
+    if not settings.host_creation_key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Room creation is unavailable until the server host creation key is configured.",
+        )
+    if not x_host_creation_key or not hmac.compare_digest(
+        x_host_creation_key.encode("utf-8"),
+        settings.host_creation_key.encode("utf-8"),
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A valid host creation key is required.",
+        )
     return await match_service.create_room(db, duration_minutes=payload.duration_minutes)
 
 

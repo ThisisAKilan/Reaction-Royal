@@ -47,8 +47,15 @@ export async function fetchServerTime(): Promise<{ server_epoch_ms: number }> {
   return data;
 }
 
-export async function createRoom(durationMinutes = 3): Promise<CreateRoomResult> {
-  const { data } = await apiClient.post<CreateRoomResult>('/api/rooms', { duration_minutes: durationMinutes });
+export async function createRoom(
+  durationMinutes: number,
+  hostCreationKey: string
+): Promise<CreateRoomResult> {
+  const { data } = await apiClient.post<CreateRoomResult>(
+    '/api/rooms',
+    { duration_minutes: durationMinutes },
+    { headers: { 'X-Host-Creation-Key': hostCreationKey } }
+  );
   return data;
 }
 

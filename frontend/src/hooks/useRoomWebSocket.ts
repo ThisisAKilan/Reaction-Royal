@@ -150,9 +150,8 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
                   deadline_epoch_ms: data.deadline_epoch_ms,
                   duration_minutes: data.duration_minutes ?? current.duration_minutes,
                 });
-              } else {
-                void hydrateState();
               }
+              void hydrateState();
               break;
             }
 

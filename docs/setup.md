@@ -10,7 +10,7 @@
 ```bash
 cp .env.example .env
 ```
-Update `DATABASE_URL`, `SYNC_DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`, `HOST_TOKEN_SECRET`, `PLAYER_SESSION_SECRET`, and `PUBLIC_APP_URL`.
+Update `DATABASE_URL`, `SYNC_DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`, `HOST_TOKEN_SECRET`, `PLAYER_SESSION_SECRET`, `HOST_CREATION_KEY`, and `PUBLIC_APP_URL`. Hosts enter `HOST_CREATION_KEY` on the room-creation screen; never expose it in frontend build variables.
 
 ## 2. Database & Redis Setup
 Ensure PostgreSQL and Redis are running, then apply Alembic migrations:

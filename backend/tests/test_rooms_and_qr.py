@@ -2,6 +2,8 @@
 
 import pytest
 
+from app.core.config import get_settings
+
 
 @pytest.mark.asyncio
 async def test_create_room_and_generate_valid_qr(client):
@@ -22,6 +24,29 @@ async def test_create_room_and_generate_valid_qr(client):
     assert qr_res.content[:8] == b"\x89PNG\r\n\x1a\n"
     invalid_duration = await client.post("/api/rooms", json={"duration_minutes": 121})
     assert invalid_duration.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_room_creation_requires_host_creation_key(client, monkeypatch):
+    response = await client.post(
+        "/api/rooms",
+        json={"duration_minutes": 3},
+        headers={"X-Host-Creation-Key": "player-session-token"},
+    )
+    assert response.status_code == 403
+    missing_key = await client.post(
+        "/api/rooms",
+        json={"duration_minutes": 3},
+        headers={"X-Host-Creation-Key": ""},
+    )
+    assert missing_key.status_code == 403
+
+    monkeypatch.setattr(get_settings(), "host_creation_key", "")
+    unconfigured = await client.post(
+        "/api/rooms",
+        json={"duration_minutes": 3},
+    )
+    assert unconfigured.status_code == 503
 
 
 @pytest.mark.asyncio

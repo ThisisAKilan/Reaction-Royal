@@ -60,6 +60,9 @@ services:
       - key: PLAYER_SESSION_SECRET
         generateValue: true
 
+      - key: HOST_CREATION_KEY
+        generateValue: true
+
   # Frontend - React/Vite Static Site
   - type: web
     name: reaction-royale-web

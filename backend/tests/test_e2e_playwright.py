@@ -46,6 +46,7 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             "ROUND_COUNTDOWN_SECONDS": "1",
             "ROUND_DURATION_SECONDS": "15",
             "ROUND_TRANSITION_SECONDS": "1",
+            "HOST_CREATION_KEY": "test-e2e-host-creation-key-long-enough-0001",
         }
     )
 
@@ -103,6 +104,9 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             host_page = host_ctx.new_page()
             host_page.goto(f"http://127.0.0.1:{frontend_port}/")
             host_page.get_by_role("button", name="Create Competition").first.click()
+            host_page.get_by_label("Host Creation Key").fill(
+                "test-e2e-host-creation-key-long-enough-0001"
+            )
             host_page.get_by_role("button", name="Launch Room & Generate QR").click()
             host_page.wait_for_url("**/host/RR-*")
             room_id = host_page.url.split("/host/")[1]
@@ -115,6 +119,34 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             p1_page.get_by_role("button", name="Join Competition").click()
             p1_page.wait_for_url(f"**/player/{room_id}")
 
+            player_token = p1_page.evaluate(
+                "JSON.parse(localStorage.getItem('rr_player_auth')).sessionToken"
+            )
+            player_page_url = p1_page.url
+            p1_page.locator("header a").click()
+            assert p1_page.url == player_page_url
+
+            p1_page.goto(f"http://127.0.0.1:{frontend_port}/host/{room_id}")
+            p1_page.wait_for_url(f"**/player/{room_id}")
+
+            player_host_headers = {"X-Host-Token": player_token}
+            assert httpx.post(
+                f"http://127.0.0.1:{backend_port}/api/rooms/{room_id}/start",
+                headers=player_host_headers,
+                timeout=3,
+            ).status_code == 403
+            assert httpx.post(
+                f"http://127.0.0.1:{backend_port}/api/rooms/{room_id}/end",
+                headers=player_host_headers,
+                timeout=3,
+            ).status_code == 403
+            assert httpx.post(
+                f"http://127.0.0.1:{backend_port}/api/rooms",
+                json={"duration_minutes": 3},
+                headers={"X-Host-Creation-Key": player_token},
+                timeout=3,
+            ).status_code == 403
+
             # Check no horizontal overflow on mobile
             overflow = p1_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             assert overflow is True
@@ -122,6 +154,11 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             # Host starts the match; rounds proceed automatically.
             host_page.get_by_role("button", name="START MATCH").click()
             host_page.get_by_text("IN_PROGRESS", exact=True).wait_for(timeout=5000)
+            host_page.reload()
+            host_page.get_by_text("IN_PROGRESS", exact=True).wait_for(timeout=5000)
+            host_page.get_by_text(
+                "Round 1 · next rounds start automatically", exact=True
+            ).wait_for(timeout=5000)
 
             # Wait for target card & 40-button grid on mobile player
             p1_page.get_by_test_id("target-card").wait_for(timeout=8000)
@@ -158,9 +195,13 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             p1_page.get_by_text("Round 2", exact=True).first.wait_for(timeout=8000)
             p1_page.get_by_test_id("forty-button-grid").wait_for(timeout=5000)
             assert p1_page.locator('[data-testid^="grid-button-"]').count() == 40
+            host_page.get_by_text(
+                "Round 2 · next rounds start automatically", exact=True
+            ).wait_for(timeout=5000)
 
             # Host ends match and verifies champion
             host_page.get_by_role("button", name="END MATCH").click()
+            p1_page.get_by_text("Competition Finished!", exact=True).wait_for(timeout=5000)
             host_page.get_by_role("button", name="View Final Champion").click()
             host_page.wait_for_url(f"**/results/{room_id}")
             assert "MobileAce" in host_page.content()

@@ -6,7 +6,7 @@ The root `render.yaml` provisions a PostgreSQL database, Redis Key Value, Docker
 
 1. Push the repository to GitHub and connect it to Render.
 2. Select **New → Blueprint**, choose the repository, and apply `render.yaml`.
-3. Keep the generated secrets. Render generates secure values for all three backend secrets.
+3. Keep the generated secrets. Render generates secure values for the backend secrets, including `HOST_CREATION_KEY`. Share the host creation key only with trusted hosts; it is entered at room creation and must not be added to frontend build variables.
 4. Wait for the database, Redis, backend, and static site deployments to complete.
 5. In the API service, verify `PUBLIC_APP_URL`, `FRONTEND_URL`, and `CORS_ORIGINS` match the exact frontend URL Render assigned. If you use a custom domain, change all three and redeploy the API.
 6. If the frontend/API service names or domains are changed, update `VITE_API_BASE_URL` and `VITE_WS_BASE_URL` on the static site and redeploy it.
@@ -21,7 +21,7 @@ The PostgreSQL database uses Render's persistent managed storage. Select a paid 
 2. Copy `.env.example` to `.env`.
 3. Replace every `replace-with-*` value, including PostgreSQL password and all three application secrets.
 4. Set `PUBLIC_APP_URL=https://royale.example.com` and `CORS_ORIGINS=https://royale.example.com`.
-5. Use a 64-character-or-longer random value for `SECRET_KEY`, `HOST_TOKEN_SECRET`, and `PLAYER_SESSION_SECRET`.
+5. Use a 64-character-or-longer random value for `SECRET_KEY`, `HOST_TOKEN_SECRET`, `PLAYER_SESSION_SECRET`, and `HOST_CREATION_KEY`.
 6. Deploy:
 
 ```bash
@@ -62,6 +62,7 @@ REDIS_URL=...
 SECRET_KEY=...
 HOST_TOKEN_SECRET=...
 PLAYER_SESSION_SECRET=...
+HOST_CREATION_KEY=...
 ```
 
 The backend must be reachable over HTTPS and support WebSocket upgrades.

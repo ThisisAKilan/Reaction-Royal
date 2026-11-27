@@ -15,6 +15,9 @@ os.environ.setdefault("REDIS_URL", "memory://")
 os.environ.setdefault("ROUND_COUNTDOWN_SECONDS", "0")
 os.environ.setdefault("ROUND_DURATION_SECONDS", "10")
 os.environ.setdefault("ROUND_TRANSITION_SECONDS", "0")
+os.environ.setdefault("HOST_CREATION_KEY", "test-host-creation-key-with-long-enough-value")
+
+TEST_HOST_CREATION_KEY = os.environ["HOST_CREATION_KEY"]
 
 from app.database import session as db_session  # noqa: E402
 from app.database.session import Base, get_db  # noqa: E402
@@ -57,5 +60,9 @@ async def test_db_engine(tmp_path):
 @pytest_asyncio.fixture()
 async def client(test_db_engine) -> AsyncGenerator[AsyncClient, None]:
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://testserver",
+        headers={"X-Host-Creation-Key": TEST_HOST_CREATION_KEY},
+    ) as ac:
         yield ac

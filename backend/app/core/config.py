@@ -43,6 +43,7 @@ class Settings(BaseSettings):
         default="dev-only-change-me-player-session-secret-64-chars-min-0003",
         alias="PLAYER_SESSION_SECRET",
     )
+    host_creation_key: str = Field(default="", alias="HOST_CREATION_KEY")
 
     public_app_url: str = Field(default="http://localhost:5173", alias="PUBLIC_APP_URL")
     frontend_url: str = Field(default="http://localhost:5173", alias="FRONTEND_URL")
@@ -87,6 +88,7 @@ class Settings(BaseSettings):
             ("SECRET_KEY", self.secret_key),
             ("HOST_TOKEN_SECRET", self.host_token_secret),
             ("PLAYER_SESSION_SECRET", self.player_session_secret),
+            ("HOST_CREATION_KEY", self.host_creation_key),
         ):
             if len(value) < 64 or value.lower().startswith(placeholder_values):
                 raise ValueError(f"{name} must be a cryptographically secure 64+ character production secret")

@@ -10,6 +10,7 @@ export function HostCreatePage() {
   const setHostAuth = useGameStore((s) => s.setHostAuth);
   const [selectedDuration, setSelectedDuration] = useState('3');
   const [customDuration, setCustomDuration] = useState(20);
+  const [hostCreationKey, setHostCreationKey] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -25,7 +26,7 @@ export function HostCreatePage() {
         setError('Choose a match duration between 1 and 120 minutes.');
         return;
       }
-      const res = await createRoom(durationMinutes);
+      const res = await createRoom(durationMinutes, hostCreationKey);
       setHostAuth({
         roomId: res.room_id,
         hostToken: res.host_token,
@@ -54,6 +55,23 @@ export function HostCreatePage() {
         </div>
 
         <form onSubmit={handleCreate} className="space-y-5">
+          <div>
+            <label htmlFor="hostCreationKey" className="block text-sm font-semibold text-slate-200 mb-2">
+              Host Creation Key
+            </label>
+            <input
+              id="hostCreationKey"
+              type="password"
+              autoComplete="current-password"
+              required
+              value={hostCreationKey}
+              onChange={(e) => setHostCreationKey(e.target.value)}
+              className="w-full rounded-xl bg-slate-900 border border-slate-700 px-4 py-3 font-mono text-white focus:border-cyan-400 focus:outline-none"
+            />
+            <p className="text-xs text-slate-400 mt-1.5">
+              Enter the host key provided by your Reaction Royale administrator.
+            </p>
+          </div>
           <div>
             <label htmlFor="matchDuration" className="block text-sm font-semibold text-slate-200 mb-2">
               Match Duration
