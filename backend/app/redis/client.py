@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any, Awaitable, Callable, Dict, Optional
@@ -67,13 +68,17 @@ class RedisManager:
             logger.warning("Redis health check failed: %s", exc)
             return False
 
-    async def set_room_state(self, room_id: str, state: Dict[str, Any], ttl_seconds: int = 86400) -> None:
+    async def set_room_state(
+        self, room_id: str, state: Dict[str, Any], ttl_seconds: int = 86400
+    ) -> bool:
         if not self.client:
-            return
+            return False
         try:
             await self.client.set(f"rr:room:{room_id}:state", json.dumps(state), ex=ttl_seconds)
+            return True
         except Exception as exc:
             logger.warning("Failed to cache room state in Redis: %s", exc)
+            return False
 
     async def get_room_state(self, room_id: str) -> Optional[Dict[str, Any]]:
         if not self.client:
@@ -177,22 +182,28 @@ class RedisManager:
         except Exception:
             pass
 
-    async def publish_room_event(self, room_id: str, event: Dict[str, Any]) -> None:
+    async def publish_room_event(self, room_id: str, event: Dict[str, Any]) -> bool:
         if not self.client:
-            return
+            return False
         try:
-            await self.client.publish(f"rr:channel:{room_id}", json.dumps(event))
+            subscribers = await self.client.publish(f"rr:channel:{room_id}", json.dumps(event))
+            return subscribers > 0
         except Exception as exc:
             logger.warning("Redis publish failed for room %s: %s", room_id, exc)
+            return False
 
     async def subscribe_all_rooms(
-        self, handler: Callable[[str, Dict[str, Any]], Awaitable[None]]
+        self,
+        handler: Callable[[str, Dict[str, Any]], Awaitable[None]],
+        ready: Optional[asyncio.Event] = None,
     ) -> None:
         """Listen on pattern rr:channel:* and forward cross-instance events to local sockets."""
         if not self.pubsub_client:
             return
         pubsub = self.pubsub_client.pubsub()
         await pubsub.psubscribe("rr:channel:*")
+        if ready:
+            ready.set()
         try:
             async for message in pubsub.listen():
                 if message is None or message.get("type") != "pmessage":
@@ -210,6 +221,8 @@ class RedisManager:
                 except Exception as exc:
                     logger.warning("Error handling pubsub message: %s", exc)
         finally:
+            if ready:
+                ready.clear()
             await pubsub.punsubscribe("rr:channel:*")
             await pubsub.aclose()
 

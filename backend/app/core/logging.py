@@ -15,3 +15,4 @@ def configure_logging(level: str = "INFO") -> None:
         force=True,
     )
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+    logging.getLogger("uvicorn.error").setLevel(logging.WARNING)

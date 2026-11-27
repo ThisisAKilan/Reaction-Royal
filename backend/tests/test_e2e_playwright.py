@@ -30,6 +30,8 @@ def test_full_browser_multiplayer_e2e(tmp_path):
     backend_port = _free_port()
     frontend_port = _free_port()
     db_path = tmp_path / "e2e.sqlite"
+    backend_log_path = tmp_path / "backend.log"
+    backend_log = backend_log_path.open("w+b")
 
     env = os.environ.copy()
     env.update(
@@ -43,14 +45,25 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             "CORS_ORIGINS": f"http://127.0.0.1:{frontend_port}",
             "ROUND_COUNTDOWN_SECONDS": "1",
             "ROUND_DURATION_SECONDS": "15",
+            "ROUND_TRANSITION_SECONDS": "1",
         }
     )
 
     backend_proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(backend_port)],
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "app.main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(backend_port),
+            "--no-access-log",
+        ],
         cwd=str(BACKEND_DIR),
         env=env,
-        stdout=subprocess.PIPE,
+        stdout=backend_log,
         stderr=subprocess.STDOUT,
     )
 
@@ -65,6 +78,7 @@ def test_full_browser_multiplayer_e2e(tmp_path):
         stderr=subprocess.STDOUT,
     )
 
+    test_passed = False
     try:
         # Wait for servers
         import httpx
@@ -122,6 +136,11 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             assert grid.evaluate("(el) => getComputedStyle(el).gridTemplateRows.split(' ').length") == 5
             p1_page.set_viewport_size({"width": 390, "height": 844})
 
+            # A refreshed player restores the currently active server round and grid.
+            p1_page.reload()
+            p1_page.get_by_test_id("forty-button-grid").wait_for(timeout=5000)
+            assert p1_page.locator('[data-testid^="grid-button-"]').count() == 40
+
             # Read target colour & number from target card and click matching button
             target_text = p1_page.get_by_test_id("target-card").inner_text()
             lines = [ln.strip() for ln in target_text.splitlines() if ln.strip()]
@@ -135,6 +154,11 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             p1_page.get_by_test_id("personal-result-card").wait_for(timeout=5000)
             assert "CORRECT!" in p1_page.get_by_test_id("personal-result-card").inner_text()
 
+            # Round 2 starts without host interaction after the configured transition.
+            p1_page.get_by_text("Round 2", exact=True).first.wait_for(timeout=8000)
+            p1_page.get_by_test_id("forty-button-grid").wait_for(timeout=5000)
+            assert p1_page.locator('[data-testid^="grid-button-"]').count() == 40
+
             # Host ends match and verifies champion
             host_page.get_by_role("button", name="END MATCH").click()
             host_page.get_by_role("button", name="View Final Champion").click()
@@ -142,8 +166,29 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             assert "MobileAce" in host_page.content()
 
             browser.close()
+            backend_log.flush()
+            backend_log.seek(0)
+            lifecycle_logs = backend_log.read().decode(errors="replace")
+            for stage in (
+                "HOST_START_MATCH_REQUEST_RECEIVED",
+                "MATCH_STATUS_CHANGED_TO_IN_PROGRESS",
+                "MATCH_DEADLINE_INITIALIZED",
+                "ROUND_1_INITIALIZATION_STARTED",
+                "ROUND_1_DATA_GENERATED",
+                "ROUND_1_STATE_SAVED",
+                "ROUND_START_EVENT_BROADCAST",
+                "PLAYER_WEBSOCKET_EVENT_DELIVERED",
+            ):
+                assert stage in lifecycle_logs
+            test_passed = True
     finally:
         backend_proc.terminate()
         frontend_proc.terminate()
         backend_proc.wait(timeout=5)
+        backend_log.flush()
+        backend_log.seek(0)
+        backend_output = backend_log.read()
+        backend_log.close()
         frontend_proc.wait(timeout=5)
+        if not test_passed and backend_output:
+            print("Backend log output:\n", backend_output.decode(errors="replace"))

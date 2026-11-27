@@ -313,6 +313,7 @@ export function useRoomWebSocket({ roomId, role, token = '' }: UseRoomWebSocketO
     }
 
     connect();
+    void hydrateState();
     const heartbeat = window.setInterval(() => {
       sendEvent('ping', { client_sent_ms: Date.now() });
     }, 15000);

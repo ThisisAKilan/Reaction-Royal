@@ -111,7 +111,18 @@ async def start_match_endpoint(
     db: AsyncSession = Depends(get_db),
 ):
     token = _extract_bearer(authorization, x_host_token)
-    return await match_service.start_match(db, room_id, token)
+    logger.info(
+        "HOST_START_MATCH_ENDPOINT_RECEIVED room_id=%s timestamp=%s",
+        room_id,
+        utc_now().isoformat(),
+    )
+    result = await match_service.start_match(db, room_id, token)
+    logger.info(
+        "HOST_START_MATCH_ENDPOINT_COMPLETED room_id=%s timestamp=%s",
+        room_id,
+        utc_now().isoformat(),
+    )
+    return result
 
 
 @router.post("/api/rooms/{room_id}/rounds", status_code=status.HTTP_201_CREATED)
@@ -220,6 +231,12 @@ async def reconnect_endpoint(
     payload: ReconnectRequest,
     db: AsyncSession = Depends(get_db),
 ):
+    logger.info(
+        "ROOM_RECONNECT_REQUEST_RECEIVED room_id=%s role=%s timestamp=%s",
+        room_id,
+        payload.role,
+        utc_now().isoformat(),
+    )
     return await match_service.reconnect_actor(db, room_id, payload.role, payload.token)
 
 

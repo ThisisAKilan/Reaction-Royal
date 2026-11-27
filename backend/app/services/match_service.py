@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import timedelta
 import logging
 from typing import Any, Dict, List, Optional, Tuple
@@ -113,6 +114,30 @@ class RoundTimerRegistry:
 
 
 round_timers = RoundTimerRegistry()
+
+
+def _log_match_stage(
+    event_name: str,
+    room_id: str,
+    match_id: str,
+    round_number: int,
+    **details: Any,
+) -> None:
+    logger.info(
+        "%s %s",
+        event_name,
+        json.dumps(
+            {
+                "room_id": room_id,
+                "match_id": match_id,
+                "round_number": round_number,
+                "timestamp": utc_now().isoformat(),
+                **details,
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+        ),
+    )
 
 
 def build_joining_url(room_id: str) -> str:
@@ -429,6 +454,13 @@ async def join_room(db: AsyncSession, raw_room_id: str, raw_username: str) -> di
 
 async def start_match(db: AsyncSession, raw_room_id: str, host_token: str) -> dict:
     match = await _get_match_by_room(db, raw_room_id)
+    _log_match_stage(
+        "HOST_START_MATCH_REQUEST_RECEIVED",
+        match.room_id,
+        match.id,
+        match.current_round,
+        match_status=match.status,
+    )
     locked_match = await db.execute(select(Match).where(Match.id == match.id).with_for_update())
     match = locked_match.scalar_one()
     await verify_host_for_match(db, match, host_token)
@@ -440,6 +472,21 @@ async def start_match(db: AsyncSession, raw_room_id: str, host_token: str) -> di
     match.status = "IN_PROGRESS"
     match.started_at = now
     match.deadline_at = now + timedelta(minutes=match.duration_minutes)
+    _log_match_stage(
+        "MATCH_STATUS_CHANGED_TO_IN_PROGRESS",
+        match.room_id,
+        match.id,
+        match.current_round,
+        started_at=now.isoformat(),
+    )
+    _log_match_stage(
+        "MATCH_DEADLINE_INITIALIZED",
+        match.room_id,
+        match.id,
+        match.current_round,
+        deadline_at=match.deadline_at.isoformat(),
+        duration_minutes=match.duration_minutes,
+    )
     db.add(
         MatchEvent(
             match_id=match.id,
@@ -455,14 +502,32 @@ async def start_match(db: AsyncSession, raw_room_id: str, host_token: str) -> di
 
     # Persist the first playable round in the same transaction as the match start.
     # This avoids leaving an IN_PROGRESS match waiting on a background task to create round 1.
-    await start_next_round(
-        db,
+    _log_match_stage(
+        "ROUND_1_INITIALIZATION_STARTED",
         match.room_id,
-        "",
-        session_factory=db_session.AsyncSessionLocal,
-        countdown_seconds=0,
-        automatic=True,
+        match.id,
+        1,
+        deadline_at=match.deadline_at.isoformat(),
     )
+    try:
+        await start_next_round(
+            db,
+            match.room_id,
+            "",
+            session_factory=db_session.AsyncSessionLocal,
+            countdown_seconds=0,
+            automatic=True,
+        )
+    except Exception as exc:
+        _log_match_stage(
+            "ROUND_1_INITIALIZATION_FAILED",
+            match.room_id,
+            match.id,
+            1,
+            error_type=type(exc).__name__,
+        )
+        logger.exception("Round 1 initialization failed for room %s match %s", match.room_id, match.id)
+        raise
 
     await ws_manager.broadcast_room(
         match.room_id,
@@ -479,15 +544,26 @@ async def start_match(db: AsyncSession, raw_room_id: str, host_token: str) -> di
             },
         ),
     )
-    round_timers.register_match(
+    task = asyncio.create_task(
+        _coordinate_match_lifecycle(
+            session_factory=db_session.AsyncSessionLocal,
+            match_id=match.id,
+            room_id=match.room_id,
+        )
+    )
+    round_timers.register_match(match.id, task)
+    _log_match_stage(
+        "MATCH_ROUND_SCHEDULER_REGISTERED",
+        match.room_id,
         match.id,
-        asyncio.create_task(
-            _coordinate_match_lifecycle(
-                session_factory=db_session.AsyncSessionLocal,
-                match_id=match.id,
-                room_id=match.room_id,
-            )
-        ),
+        match.current_round,
+        registered=round_timers.has_match_task(match.id),
+    )
+    _log_match_stage(
+        "HOST_START_MATCH_SERVICE_RETURNING",
+        match.room_id,
+        match.id,
+        match.current_round,
     )
     return {
         "room_id": match.room_id,
@@ -539,6 +615,13 @@ async def start_next_round(
     puzzle = generate_round_puzzle(
         min_number=settings.grid_min_number,
         max_number=settings.grid_max_number,
+    )
+    _log_match_stage(
+        "ROUND_1_DATA_GENERATED" if match.current_round == 0 else "ROUND_DATA_GENERATED",
+        match.room_id,
+        match.id,
+        match.current_round + 1,
+        button_count=len(puzzle.buttons),
     )
 
     now = utc_now()
@@ -603,7 +686,7 @@ async def start_next_round(
     await db.commit()
 
     await redis_manager.set_round_eligibility(match.room_id, rnd.id, eligible_ids, settings.room_ttl_seconds)
-    await redis_manager.set_room_state(
+    redis_state_saved = await redis_manager.set_room_state(
         match.room_id,
         {
             "match_id": match.id,
@@ -617,6 +700,16 @@ async def start_next_round(
         },
         ttl_seconds=settings.room_ttl_seconds,
     )
+    if next_round_num == 1:
+        _log_match_stage(
+            "ROUND_1_STATE_SAVED",
+            match.room_id,
+            match.id,
+            next_round_num,
+            postgres_saved=True,
+            redis_saved=redis_state_saved,
+            round_id=rnd.id,
+        )
 
     prep_payload = {
         "round_id": rnd.id,
@@ -652,11 +745,20 @@ async def start_next_round(
             match_id=match.id,
             room_id=match.room_id,
             round_id=rnd.id,
+            round_number=rnd.round_number,
             scheduled_start=scheduled_start,
             reaction_deadline=reaction_deadline,
         )
     )
     round_timers.register(rnd.id, task)
+    _log_match_stage(
+        "ROUND_TIMER_SCHEDULER_REGISTERED",
+        match.room_id,
+        match.id,
+        rnd.round_number,
+        round_id=rnd.id,
+        registered=round_timers.has_round_task(rnd.id),
+    )
 
     return {
         "round_id": rnd.id,
@@ -694,6 +796,14 @@ async def _broadcast_round_started(match: Match, rnd: Round) -> None:
         match.room_id,
         build_ws_event("round_started", match.room_id, match.id, round_id=rnd.id, data=started_data),
     )
+    _log_match_stage(
+        "ROUND_START_EVENT_BROADCAST",
+        match.room_id,
+        match.id,
+        rnd.round_number,
+        round_id=rnd.id,
+        button_count=len(rnd.grid_data),
+    )
 
 
 async def _coordinate_round_lifecycle(
@@ -701,9 +811,17 @@ async def _coordinate_round_lifecycle(
     match_id: str,
     room_id: str,
     round_id: str,
+    round_number: int,
     scheduled_start,
     reaction_deadline,
 ) -> None:
+    _log_match_stage(
+        "ROUND_TIMER_SCHEDULER_EXECUTING",
+        room_id,
+        match_id,
+        round_number,
+        round_id=round_id,
+    )
     try:
         delay_to_start = (ensure_utc(scheduled_start) - utc_now()).total_seconds()
         if delay_to_start > 0:
@@ -735,6 +853,14 @@ async def _coordinate_round_lifecycle(
     except asyncio.CancelledError:
         return
     except Exception as exc:
+        _log_match_stage(
+            "ROUND_LIFECYCLE_SCHEDULER_FAILED",
+            room_id,
+            match_id,
+            round_number,
+            round_id=round_id,
+            error_type=type(exc).__name__,
+        )
         logger.exception("Error in round lifecycle task for round %s: %s", round_id, exc)
 
 
@@ -763,6 +889,7 @@ async def _coordinate_match_lifecycle(
 ) -> None:
     previous_round = 0
     event = round_timers.match_event(match_id)
+    scheduler_logged = False
     try:
         while True:
             event.clear()
@@ -779,6 +906,14 @@ async def _coordinate_match_lifecycle(
                     return
                 deadline = ensure_utc(match.deadline_at)
                 current_round = match.current_round
+                if not scheduler_logged:
+                    _log_match_stage(
+                        "MATCH_ROUND_SCHEDULER_EXECUTING",
+                        room_id,
+                        match_id,
+                        current_round,
+                    )
+                    scheduler_logged = True
                 active_res = await db.execute(
                     select(Round).where(
                         Round.match_id == match.id,
@@ -806,6 +941,7 @@ async def _coordinate_match_lifecycle(
                                 match_id=match_id,
                                 room_id=room_id,
                                 round_id=active_round.id,
+                                round_number=active_round.round_number,
                                 scheduled_start=active_round.scheduled_start_at,
                                 reaction_deadline=active_round.reaction_deadline,
                             )
@@ -844,6 +980,12 @@ async def _coordinate_match_lifecycle(
     except asyncio.CancelledError:
         return
     except Exception:
+        _log_match_stage(
+            "MATCH_ROUND_SCHEDULER_FAILED",
+            room_id,
+            match_id,
+            previous_round,
+        )
         logger.exception("Error in match lifecycle task for match %s", match_id)
 
 
@@ -1490,9 +1632,6 @@ async def reconnect_actor(db: AsyncSession, raw_room_id: str, role: str, token: 
 
     mp = await authenticate_player_for_match(db, match, token)
     details = await get_room_details(db, match.room_id)
-    mp.connection_status = "CONNECTED"
-    mp.last_seen_at = utc_now()
-    await db.commit()
 
     personal_attempt = None
     if details["active_round"]:
