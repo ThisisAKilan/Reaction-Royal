@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.models.game import Match, PlayerRoundResult, Round
+from app.services import match_service
 from app.utils.time import utc_now
 
 
@@ -202,6 +203,64 @@ async def test_host_starts_first_round_then_rounds_progress_automatically(client
     duplicate_start = await client.post(f"/api/rooms/{rid}/rounds", headers={"X-Host-Token": htok})
     assert duplicate_start.status_code == 409
     assert (await client.get(f"/api/rooms/{rid}")).json()["current_round"] == 1
+    ended = await client.post(f"/api/rooms/{rid}/end", headers={"X-Host-Token": htok})
+    assert ended.json()["status"] == "FINISHED"
+
+
+@pytest.mark.asyncio
+async def test_auto_scheduler_retries_transient_round_initialization_failure(
+    client, test_db_engine, monkeypatch, caplog
+):
+    caplog.set_level("INFO", logger="app.services.match_service")
+    original_start_next_round = match_service.start_next_round
+    automatic_attempts = 0
+
+    async def fail_once_for_automatic_round(*args, **kwargs):
+        nonlocal automatic_attempts
+        if kwargs.get("automatic"):
+            automatic_attempts += 1
+            if automatic_attempts == 1:
+                raise RuntimeError("temporary round initialization failure")
+        return await original_start_next_round(*args, **kwargs)
+
+    monkeypatch.setattr(match_service, "start_next_round", fail_once_for_automatic_round)
+
+    room = (await client.post("/api/rooms", json={"duration_minutes": 1})).json()
+    rid, host_token = room["room_id"], room["host_token"]
+    player = (await client.post(f"/api/rooms/{rid}/join", json={"username": "RetryPlayer"})).json()
+    await client.post(f"/api/rooms/{rid}/start", headers={"X-Host-Token": host_token})
+    await client.post(f"/api/rooms/{rid}/rounds", headers={"X-Host-Token": host_token})
+
+    round_one = await wait_for_round(client, rid)
+    target = next(
+        button
+        for button in round_one["grid_data"]
+        if button["number"] == round_one["target_number"]
+        and button["colour"] == round_one["target_colour"]
+    )
+    submitted = await client.post(
+        f"/api/rooms/{rid}/rounds/submit",
+        json={
+            "round_id": round_one["round_id"],
+            "button_id": target["button_id"],
+            "client_reaction_ms": 180,
+        },
+        headers={"X-Player-Token": player["session_token"]},
+    )
+    assert submitted.status_code == 200
+
+    round_two = await wait_for_round(client, rid, after_round=1)
+    assert round_two["round_number"] == 2
+    assert automatic_attempts >= 2
+    assert "NEXT_ROUND_FAILED" in caplog.text
+    details = (await client.get(f"/api/rooms/{rid}", headers={"X-Host-Token": host_token})).json()
+    assert details["current_round"] == 2
+    async with test_db_engine() as db:
+        match = (await db.execute(select(Match).where(Match.room_id == rid))).scalar_one()
+        rounds = (await db.execute(select(Round).where(Round.match_id == match.id))).scalars().all()
+        assert [round_obj.round_number for round_obj in rounds] == [1, 2]
+    ended = await client.post(f"/api/rooms/{rid}/end", headers={"X-Host-Token": host_token})
+    assert ended.json()["status"] == "FINISHED"
 
 
 @pytest.mark.asyncio
@@ -263,8 +322,10 @@ async def test_active_player_api_hides_full_leaderboard_until_match_finishes(cli
 async def test_match_deadline_automatically_finishes_match(client, test_db_engine):
     room = (await client.post("/api/rooms", json={"duration_minutes": 1})).json()
     rid, htok = room["room_id"], room["host_token"]
+    await client.post(f"/api/rooms/{rid}/join", json={"username": "DeadlinePlayer"})
     await client.post(f"/api/rooms/{rid}/start", headers={"X-Host-Token": htok})
     assert (await client.post(f"/api/rooms/{rid}/start", headers={"X-Host-Token": htok})).status_code == 409
+    await client.post(f"/api/rooms/{rid}/rounds", headers={"X-Host-Token": htok})
 
     async with test_db_engine() as db:
         match = (await db.execute(select(Match).where(Match.room_id == rid))).scalar_one()
@@ -277,3 +338,5 @@ async def test_match_deadline_automatically_finishes_match(client, test_db_engin
             break
         await asyncio.sleep(0.01)
     assert state["status"] == "FINISHED"
+    assert state["current_round"] == 1
+    assert state["completed_rounds"] == 1

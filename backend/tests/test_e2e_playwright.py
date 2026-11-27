@@ -1,10 +1,12 @@
 """Playwright End-to-End browser verification across desktop & mobile viewports."""
 
+import json
 import os
 import socket
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -45,7 +47,7 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             "CORS_ORIGINS": f"http://127.0.0.1:{frontend_port}",
             "ROUND_COUNTDOWN_SECONDS": "1",
             "ROUND_DURATION_SECONDS": "15",
-            "ROUND_TRANSITION_SECONDS": "1",
+            "ROUND_TRANSITION_SECONDS": "3",
             "HOST_CREATION_KEY": "test-e2e-host-creation-key-long-enough-0001",
         }
     )
@@ -206,16 +208,48 @@ def test_full_browser_multiplayer_e2e(tmp_path):
             assert "CORRECT!" in p1_page.get_by_test_id("personal-result-card").inner_text()
 
             # Round 2 starts without host interaction after the configured transition.
-            p1_page.get_by_text("Round 2", exact=True).first.wait_for(timeout=8000)
+            p1_page.get_by_text("Round 2", exact=True).first.wait_for(timeout=10000)
             p1_page.get_by_test_id("forty-button-grid").wait_for(timeout=5000)
             assert p1_page.locator('[data-testid^="grid-button-"]').count() == 40
             host_page.get_by_text(
                 "Round 2 · next rounds start automatically", exact=True
             ).wait_for(timeout=5000)
 
-            # Host ends match and verifies champion
+            round_two_target_text = p1_page.get_by_test_id("target-card").inner_text()
+            round_two_lines = [line.strip() for line in round_two_target_text.splitlines() if line.strip()]
+            round_two_colour, round_two_number = round_two_lines[-2], round_two_lines[-1]
+            p1_page.locator(
+                f'button[data-colour="{round_two_colour}"][data-number="{round_two_number}"]'
+            ).click()
+            p1_page.get_by_test_id("personal-result-card").wait_for(timeout=5000)
+
+            p1_page.get_by_text("Round 3", exact=True).first.wait_for(timeout=10000)
+            p1_page.get_by_test_id("forty-button-grid").wait_for(timeout=5000)
+            assert p1_page.locator('[data-testid^="grid-button-"]').count() == 40
+            host_page.get_by_text(
+                "Round 3 · next rounds start automatically", exact=True
+            ).wait_for(timeout=5000)
+
+            round_three_target_text = p1_page.get_by_test_id("target-card").inner_text()
+            round_three_lines = [line.strip() for line in round_three_target_text.splitlines() if line.strip()]
+            round_three_colour, round_three_number = round_three_lines[-2], round_three_lines[-1]
+            p1_page.locator(
+                f'button[data-colour="{round_three_colour}"][data-number="{round_three_number}"]'
+            ).click()
+            p1_page.get_by_test_id("personal-result-card").wait_for(timeout=5000)
+            p1_page.wait_for_timeout(300)
+
+            # End during the next transition; a fourth round must not be created.
             host_page.get_by_role("button", name="END MATCH").click()
             p1_page.get_by_text("Competition Finished!", exact=True).wait_for(timeout=5000)
+            final_results = httpx.get(
+                f"http://127.0.0.1:{backend_port}/api/rooms/{room_id}/results",
+                timeout=3,
+            ).json()
+            assert final_results["total_rounds_completed"] == 3
+            time.sleep(3.2)
+            final_room = httpx.get(f"http://127.0.0.1:{backend_port}/api/rooms/{room_id}", timeout=3).json()
+            assert final_room["current_round"] == 3
             host_page.get_by_role("button", name="View Final Champion").click()
             host_page.wait_for_url(f"**/results/{room_id}")
             host_page.get_by_text("MobileAce", exact=True).first.wait_for(timeout=5000)
@@ -234,8 +268,46 @@ def test_full_browser_multiplayer_e2e(tmp_path):
                 "ROUND_1_STATE_SAVED",
                 "ROUND_START_EVENT_BROADCAST",
                 "PLAYER_WEBSOCKET_EVENT_DELIVERED",
+                "ROUND_COMPLETED",
+                "NEXT_ROUND_SCHEDULED",
+                "NEXT_ROUND_TASK_STARTED",
+                "NEXT_ROUND_TASK_EXECUTED",
+                "MATCH_STATE_VALIDATED",
+                "ROUND_INITIALIZATION_CALLED",
+                "ROUND_STATE_SAVED",
+                "ROUND_START_BROADCAST",
             ):
                 assert stage in lifecycle_logs
+            stage_payloads = {}
+            for stage in ("ROUND_COMPLETED", "ROUND_INITIALIZATION_CALLED", "NEXT_ROUND_SCHEDULED"):
+                stage_payloads[stage] = [
+                    json.loads(line.split(f"{stage} ", 1)[1])
+                    for line in lifecycle_logs.splitlines()
+                    if f"{stage} " in line
+                ]
+            for round_number in (2, 3):
+                completed = next(
+                    entry
+                    for entry in stage_payloads["ROUND_COMPLETED"]
+                    if entry["round_number"] == round_number - 1
+                )
+                initialized = next(
+                    entry
+                    for entry in stage_payloads["ROUND_INITIALIZATION_CALLED"]
+                    if entry["round_number"] == round_number and entry["automatic"]
+                )
+                delay_seconds = (
+                    datetime.fromisoformat(initialized["timestamp"])
+                    - datetime.fromisoformat(completed["timestamp"])
+                ).total_seconds()
+                assert 2.5 <= delay_seconds <= 6.5
+            assert any(
+                entry["round_number"] == 4 for entry in stage_payloads["NEXT_ROUND_SCHEDULED"]
+            )
+            assert not any(
+                entry["round_number"] == 4 and entry["automatic"]
+                for entry in stage_payloads["ROUND_INITIALIZATION_CALLED"]
+            )
             test_passed = True
     finally:
         backend_proc.terminate()

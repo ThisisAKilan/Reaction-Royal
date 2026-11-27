@@ -37,7 +37,7 @@ async def lifespan(_: FastAPI):
     await resume_active_matches(db_session.AsyncSessionLocal)
     yield
 
-    round_timers.cancel_all()
+    await round_timers.cancel_all()
     await ws_manager.stop_pubsub_listener()
     await redis_manager.close()
     await engine.dispose()

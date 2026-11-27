@@ -49,7 +49,7 @@ async def test_db_engine(tmp_path):
 
     yield session_maker
 
-    round_timers.cancel_all()
+    await round_timers.cancel_all()
     app.dependency_overrides.clear()
     await redis_manager.close()
     db_session.engine = orig_engine

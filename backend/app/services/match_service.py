@@ -93,21 +93,36 @@ class RoundTimerRegistry:
     def notify_match(self, match_id: str) -> None:
         self.match_event(match_id).set()
 
-    def cancel_match(self, match_id: str) -> None:
+    async def cancel_match(self, match_id: str) -> None:
         task = self._match_tasks.pop(match_id, None)
         if task and not task.done() and task is not asyncio.current_task():
             task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         self._match_events.pop(match_id, None)
 
-    def cancel_for_round(self, round_id: str) -> None:
+    async def cancel_for_round(self, round_id: str) -> None:
         task = self._tasks.pop(round_id, None)
         if task and not task.done() and task is not asyncio.current_task():
             task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
-    def cancel_all(self) -> None:
-        for task in list(self._tasks.values()) + list(self._match_tasks.values()):
-            if not task.done() and task is not asyncio.current_task():
-                task.cancel()
+    async def cancel_all(self) -> None:
+        current_task = asyncio.current_task()
+        tasks = [
+            task
+            for task in list(self._tasks.values()) + list(self._match_tasks.values())
+            if not task.done() and task is not current_task
+        ]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
         self._match_tasks.clear()
         self._match_events.clear()
@@ -581,6 +596,15 @@ async def start_next_round(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Round 1 has already been started.")
     if match.deadline_at is None or ensure_utc(match.deadline_at) <= utc_now():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The match deadline has passed.")
+    _log_match_stage(
+        "MATCH_STATE_VALIDATED",
+        match.room_id,
+        match.id,
+        match.current_round + 1,
+        match_status=match.status,
+        deadline_at=ensure_utc(match.deadline_at).isoformat(),
+        automatic=automatic,
+    )
 
     existing_active = await db.execute(
         select(Round).where(
@@ -597,6 +621,13 @@ async def start_next_round(
     players = players_res.scalars().all()
     eligible_ids = [p.id for p in players]
 
+    _log_match_stage(
+        "ROUND_INITIALIZATION_CALLED",
+        match.room_id,
+        match.id,
+        match.current_round + 1,
+        automatic=automatic,
+    )
     if match.current_round == 0:
         _log_match_stage(
             "ROUND_1_INITIALIZATION_STARTED",
@@ -695,6 +726,15 @@ async def start_next_round(
         },
         ttl_seconds=settings.room_ttl_seconds,
     )
+    _log_match_stage(
+        "ROUND_STATE_SAVED",
+        match.room_id,
+        match.id,
+        next_round_num,
+        round_id=rnd.id,
+        postgres_saved=True,
+        redis_saved=redis_state_saved,
+    )
     if next_round_num == 1:
         _log_match_stage(
             "ROUND_1_STATE_SAVED",
@@ -792,6 +832,14 @@ async def _broadcast_round_started(match: Match, rnd: Round) -> None:
         build_ws_event("round_started", match.room_id, match.id, round_id=rnd.id, data=started_data),
     )
     _log_match_stage(
+        "ROUND_START_BROADCAST",
+        match.room_id,
+        match.id,
+        rnd.round_number,
+        round_id=rnd.id,
+        button_count=len(rnd.grid_data),
+    )
+    _log_match_stage(
         "ROUND_START_EVENT_BROADCAST",
         match.room_id,
         match.id,
@@ -885,8 +933,8 @@ async def _coordinate_match_lifecycle(
     previous_round = 0
     event = round_timers.match_event(match_id)
     scheduler_logged = False
-    try:
-        while True:
+    while True:
+        try:
             event.clear()
             async with session_factory() as db:
                 match_res = await db.execute(select(Match).where(Match.id == match_id))
@@ -968,9 +1016,38 @@ async def _coordinate_match_lifecycle(
             if current_round > previous_round:
                 previous_round = current_round
                 transition = get_settings().round_transition_seconds
+                _log_match_stage(
+                    "NEXT_ROUND_SCHEDULED",
+                    room_id,
+                    match_id,
+                    current_round + 1,
+                    previous_round=current_round,
+                    transition_seconds=transition,
+                )
                 await asyncio.sleep(min(transition, max(0.0, (deadline - now).total_seconds())))
+                _log_match_stage(
+                    "NEXT_ROUND_TASK_STARTED",
+                    room_id,
+                    match_id,
+                    current_round + 1,
+                    transition_seconds=transition,
+                )
                 continue
 
+            _log_match_stage(
+                "MATCH_STATE_VALIDATED",
+                room_id,
+                match_id,
+                current_round + 1,
+                match_status="IN_PROGRESS",
+                deadline_at=deadline.isoformat(),
+            )
+            _log_match_stage(
+                "NEXT_ROUND_TASK_EXECUTED",
+                room_id,
+                match_id,
+                current_round + 1,
+            )
             try:
                 async with session_factory() as db:
                     await start_next_round(
@@ -984,16 +1061,22 @@ async def _coordinate_match_lifecycle(
                 if exc.status_code != status.HTTP_409_CONFLICT:
                     raise
                 await asyncio.sleep(0.1)
-    except asyncio.CancelledError:
-        return
-    except Exception:
-        _log_match_stage(
-            "MATCH_ROUND_SCHEDULER_FAILED",
-            room_id,
-            match_id,
-            previous_round,
-        )
-        logger.exception("Error in match lifecycle task for match %s", match_id)
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            _log_match_stage(
+                "NEXT_ROUND_FAILED",
+                room_id,
+                match_id,
+                previous_round + 1,
+                error_type=type(exc).__name__,
+            )
+            logger.exception(
+                "Automatic next-round scheduler failed for room %s match %s",
+                room_id,
+                match_id,
+            )
+            await asyncio.sleep(1)
 
 
 async def resume_active_matches(session_factory: async_sessionmaker[AsyncSession]) -> None:
@@ -1238,7 +1321,15 @@ async def finalize_round(db: AsyncSession, round_id: str) -> Optional[dict]:
             )
         )
         await db.commit()
-        round_timers.cancel_for_round(rnd.id)
+        _log_match_stage(
+            "ROUND_COMPLETED",
+            match.room_id,
+            match.id,
+            rnd.round_number,
+            round_id=rnd.id,
+            completed_at=now.isoformat(),
+        )
+        await round_timers.cancel_for_round(rnd.id)
 
         leaderboard = await compute_leaderboard(db, match)
         await redis_manager.update_leaderboard_cache(match.room_id, leaderboard, get_settings().room_ttl_seconds)
@@ -1345,7 +1436,7 @@ async def end_match(
         if rnd.status == "ACTIVE" or ensure_utc(rnd.scheduled_start_at) <= now:
             await finalize_round(db, rnd.id)
         else:
-            round_timers.cancel_for_round(rnd.id)
+            await round_timers.cancel_for_round(rnd.id)
             rnd.status = "CANCELLED"
             rnd.ended_at = now
 
@@ -1378,7 +1469,7 @@ async def end_match(
         build_ws_event("match_finished", match.room_id, match.id, data=results),
     )
     await broadcast_leaderboard(match, results["leaderboard"])
-    round_timers.cancel_match(match.id)
+    await round_timers.cancel_match(match.id)
     return results
 
 
